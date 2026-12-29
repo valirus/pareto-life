@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user
@@ -18,7 +19,13 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)) -> User:
         raise HTTPException(status_code=409, detail="Email already registered")
     user = User(email=payload.email, password_hash=hash_password(payload.password))
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # Race: another transaction committed the same email between the
+        # SELECT above and this COMMIT; surface it as 409 like the check path.
+        db.rollback()
+        raise HTTPException(status_code=409, detail="Email already registered")
     db.refresh(user)
     return user
 

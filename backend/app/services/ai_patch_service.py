@@ -4,7 +4,7 @@ from dataclasses import replace
 from datetime import date
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from app.ai.schema import (
@@ -513,15 +513,29 @@ def apply_patch(db: Session, user_id: int, patch_id: int, confirm: bool) -> int:
     msg = _owned_patch(db, user_id, patch_id)
     if not confirm:
         raise PatchConflictError("Se requiere confirm: true para aplicar el patch")
-    if msg.patch_status == "applied":
-        raise PatchConflictError("El patch ya fue aplicado")
+    # Atomic claim (fix §9.x): only one concurrent apply can move the patch
+    # from proposed/simulated to applying; rowcount != 1 means someone else
+    # won the race (or the patch is already applied) -> 409.
+    claimed = db.execute(
+        update(ChatMessage)
+        .where(
+            ChatMessage.id == patch_id,
+            ChatMessage.user_id == user_id,
+            ChatMessage.role == "assistant",
+            ChatMessage.patch_status.in_(("proposed", "simulated")),
+        )
+        .values(patch_status="applying")
+    )
+    if claimed.rowcount != 1:
+        db.rollback()
+        raise PatchConflictError(
+            "El patch no está en un estado aplicable (ya fue aplicado o hay otro apply en curso)"
+        )
     patch = _parse_stored_patch(msg)
 
-    source: Sprint | None = None
-    if msg.sprint_id is not None:
-        source = db.scalar(
-            select(Sprint).where(Sprint.id == msg.sprint_id, Sprint.user_id == user_id)
-        )
+    # Unify base-sprint resolution with simulate_patch: same sprint when
+    # msg.sprint_id is set, latest chosen sprint fallback when it is None.
+    source = _base_sprint_for_simulate(db, user_id, msg)
 
     start_date = source.start_date if source is not None else date.today()
     timezone = source.timezone if source is not None else "America/Lima"

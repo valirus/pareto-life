@@ -21,9 +21,14 @@ def _clean_text(value: str) -> str:
 
 
 def sanitize_csv_cell(value):
-    """Mitigate CSV formula injection (=,+,-,@) on string cells (fix §9.8)."""
+    """Mitigate CSV formula injection (=,+,-,@) on string cells (fix §9.8).
+
+    Checks the first non-whitespace character so values like " =cmd"
+    (leading space hiding the formula trigger) are also caught; leading
+    tab/CR stay blocked at position 0 regardless.
+    """
     if isinstance(value, str) and value:
-        if value[0] in ("=", "+", "-", "@", "\t", "\r"):
+        if value.lstrip()[:1] in ("=", "+", "-", "@") or value[0] in ("\t", "\r"):
             return "'" + value
     return value
 
@@ -48,14 +53,19 @@ def blocks_to_ics(
     cal.add("x-wr-calname", "pareto-life sprint")
     cal.add("x-wr-timezone", timezone_name)
 
-    # Fixed-offset VTIMEZONE for America/Lima (no DST). For other zones fall back to -05.
+    # Derive the VTIMEZONE offsets from the real IANA zone at the sprint start
+    # date (noon local) instead of hard-coding -05, so DST-observing zones
+    # export correct offsets and abbreviations.
+    ref = datetime(start_date.year, start_date.month, start_date.day, 12, 0, tzinfo=tz)
+    offset = ref.utcoffset() or timedelta(0)
+    tzname = ref.tzname() or timezone_name
     vtz = Timezone()
     vtz.add("tzid", timezone_name)
     std = TimezoneStandard()
     std.add("dtstart", datetime(1970, 1, 1, 0, 0, 0))
-    std.add("tzoffsetfrom", timedelta(hours=-5))
-    std.add("tzoffsetto", timedelta(hours=-5))
-    std.add("tzname", "-05")
+    std.add("tzoffsetfrom", offset)
+    std.add("tzoffsetto", offset)
+    std.add("tzname", tzname)
     vtz.add_component(std)
     cal.add_component(vtz)
 

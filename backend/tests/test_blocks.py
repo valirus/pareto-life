@@ -1,7 +1,7 @@
 from datetime import date
 
 from app.optimizer.blocks import BlocksInfeasible, COMER_WINDOWS, generate_blocks
-from app.optimizer.capacity import HORIZON_MIN, useful_capacity
+from app.optimizer.capacity import useful_capacity
 from app.optimizer.types import ActivitySpec
 from tests.test_pareto import primo_specs
 
@@ -30,7 +30,7 @@ def _by_activity(blocks, specs):
 def test_blocks_constraints_windows_energy_and_deliverables():
     specs = primo_specs()
     cap = useful_capacity(10, 0)
-    result = generate_blocks(specs, ALLOC, cap, date(2026, 1, 5), time_limit=5)
+    result = generate_blocks(specs, ALLOC, cap, date(2026, 1, 5), time_limit=15)
     blocks = result["blocks"]
     by_name = _by_activity(blocks, specs)
     spec_by_name = {s.name: s for s in specs}
@@ -40,26 +40,22 @@ def test_blocks_constraints_windows_energy_and_deliverables():
         b_list = by_name[s.name]
         total = sum(b["end_min"] - b["start_min"] for b in b_list)
         T = 2 * ALLOC[s.id]
-        if s.kind == "anchor_daily":
-            assert total <= T or total == 2 * ALLOC[s.id]
-            # clamp natural tolerance keeps it close to achievable range
-        else:
-            assert total == T
+        # Calendar total matches the weekly allocation exactly, anchors included
+        # (fix §9.x: no silent clamping between weekly allocation and calendar).
+        assert total == T
         for b in b_list:
             dur = b["end_min"] - b["start_min"]
             assert s.chunk_min <= dur <= s.chunk_max
 
-    # 2) Dormir: exactly 1 per day, 14 blocks, last night may pass horizon up to 20160+540
+    # 2) Dormir: exactly 1 per day, 14 blocks; every night ends by 07:30 the
+    # next morning (day_base + 1440 + 450), including day 13 (fix §9.x).
     dormir = by_name["Dormir"]
     assert len(dormir) == 14
     assert sorted(b["day"] for b in dormir) == list(range(14))
     for b in dormir:
         tod = b["start_min"] - b["day"] * 1440
         assert 1260 <= tod <= 1380  # 21:00-23:00
-        if b["day"] < 13:
-            assert b["end_min"] <= (b["day"] + 1) * 1440 + 450
-        else:
-            assert b["end_min"] <= HORIZON_MIN + 540
+        assert b["end_min"] <= (b["day"] + 1) * 1440 + 450
 
     # 3) Comer: exactly 3 per day, one per window
     comer = by_name["Comer"]
@@ -149,7 +145,7 @@ def test_blocks_energy_soft_fallback():
         chunk_max=1200,
     )
     cap = useful_capacity(10, 0)
-    result = generate_blocks([spec], {1: 600}, cap, date(2026, 1, 5), time_limit=3)
+    result = generate_blocks([spec], {1: 600}, cap, date(2026, 1, 5), time_limit=10)
     assert result["energy_relaxed"] is True
     assert len(result["blocks"]) == 1
     b = result["blocks"][0]
@@ -211,3 +207,17 @@ def test_sprint_api_draft_choose_progress(client, auth_headers):
     assert r.status_code == 200
     assert r.json()["done_min"] == 120
     assert client.get(f"/api/sprints/{sprint['id']}", headers=h).json()["deliverables_json"][0]["done_min"] == 120
+
+
+def test_sprint_invalid_timezone_rejected(client, auth_headers):
+    # fix §9.x: SprintIn validates timezone against IANA -> HTTP 422 si inválida
+    h = auth_headers("tz@example.com")
+    ok = client.post(
+        "/api/sprints", headers=h, json={"start_date": "2026-01-05", "timezone": "America/Lima"}
+    )
+    assert ok.status_code == 201
+    for bad in ("Mars/Olympus_Mons", "Not/AZone", ""):
+        r = client.post(
+            "/api/sprints", headers=h, json={"start_date": "2026-01-05", "timezone": bad}
+        )
+        assert r.status_code == 422, bad

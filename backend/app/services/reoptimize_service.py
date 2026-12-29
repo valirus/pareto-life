@@ -131,6 +131,13 @@ def reoptimize_sprint(
         # 14-day horizon -> weekly capacity; round up to never over-allocate.
         delta_weekly = int(math.ceil(lost_waking / 2.0))
     new_u = max(0, capacity.U - delta_weekly)
+    if new_u <= 0:
+        raise CrisisError(
+            "Capacidad insuficiente tras la crisis (infactible): la pérdida de "
+            f"{delta_weekly} min/sem agota la capacidad previa de {capacity.U} min/sem "
+            "(new_u = 0); no existe un Plan B factible. Reduce los minutos perdidos "
+            "o amplía la capacidad útil antes de re-optimizar."
+        )
 
     hard_mins = {
         spec.id: max(0, int(spec.min_min_week))

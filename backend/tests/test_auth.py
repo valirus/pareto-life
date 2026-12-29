@@ -45,16 +45,22 @@ def test_register_login_me_logout(client):
 def test_negative_auth_protection(client):
     # 6: no Authorization -> 401
     assert client.get("/api/auth/me").status_code == 401
-    # 7: expired JWT -> 401
+    # 7: expired JWT -> 401. Keys used where weak-key policy is NOT the point
+    # must be at least 32 bytes (RFC 7518 §3.2 / Settings.validate_runtime).
     settings = get_settings()
+    assert len(settings.secret_key.encode()) >= 32
     expired = jwt.encode(
         {"sub": "1", "exp": datetime.now(timezone.utc) - timedelta(hours=1)},
         settings.secret_key,
         algorithm="HS256",
     )
     assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {expired}"}).status_code == 401
-    # 8: forged signature
-    forged = jwt.encode({"sub": "1", "exp": 9999999999}, "wrong-secret-key", algorithm="HS256")
+    # 8: forged signature (wrong key, still >= 32 bytes)
+    forged = jwt.encode(
+        {"sub": "1", "exp": 9999999999},
+        "a-different-secret-key-that-is-at-least-32-bytes",
+        algorithm="HS256",
+    )
     assert client.get("/api/auth/me", headers={"Authorization": f"Bearer {forged}"}).status_code == 401
     # 9: alg none
     none_token = f"{_b64({'alg': 'none', 'typ': 'JWT'})}.{_b64({'sub': '1', 'exp': 9999999999})}."

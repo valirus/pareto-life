@@ -65,6 +65,27 @@ def _energy_window(energy: str) -> tuple[int, int] | None:
     return None  # medium: libre
 
 
+def _anchor_target(T: int, n: int, cmin: int, cmax: int, name: str) -> int:
+    """Exact 14-day total for an anchor activity (fix §9.x).
+
+    The calendar must match the weekly allocation (T = 2 * x) instead of
+    silently clamping to the chunk range; totals outside [n*cmin, n*cmax]
+    raise BlocksInfeasible so the divergence is explicit, never silent.
+    """
+    lo, hi = n * cmin, n * cmax
+    if T < lo:
+        raise BlocksInfeasible(
+            f"{name}: la asignación semanal {T // 2} min/sem exige {T} min en 14 días, "
+            f"por debajo del mínimo de {n} bloques de {cmin}-{cmax} min ({lo} min)"
+        )
+    if T > hi:
+        raise BlocksInfeasible(
+            f"{name}: la asignación semanal {T // 2} min/sem exige {T} min en 14 días, "
+            f"por encima del máximo de {n} bloques de {cmin}-{cmax} min ({hi} min)"
+        )
+    return T
+
+
 @dataclass
 class _PlanBlock:
     spec: ActivitySpec
@@ -109,7 +130,7 @@ def _plan_days(
 
         if _is_dormir(spec):
             n = 14
-            target = max(n * cmin, min(T, n * cmax))
+            target = _anchor_target(T, n, cmin, cmax, spec.name)
             durs = []
             for d in range(14):
                 dur = model.new_int_var(cmin, cmax, f"sleep_d_{d}")
@@ -124,7 +145,7 @@ def _plan_days(
             max_win = min(cmax, min(we - ws for ws, we in COMER_WINDOWS))
             if max_win < cmin:
                 raise BlocksInfeasible(f"{spec.name}: bloque mínimo no cabe en ventana de comida")
-            target = max(n * cmin, min(T, n * cmax))
+            target = _anchor_target(T, n, cmin, cmax, spec.name)
             durs = []
             idx = 0
             for d in range(14):
@@ -246,10 +267,9 @@ def _schedule_times(
         model.add(end == start + dur)
         iv = model.new_interval_var(start, dur, end, f"iv_{spec.id}_{b.idx}")
         if _is_dormir(spec):
-            if day < 13:
-                model.add(end <= day_base + 1440 + 450)
-            else:
-                model.add(end <= H + 540)
+            # Uniform rule (fix §9.x): sleep ends by 07:30 the next morning,
+            # including day 13, which previously used the raw horizon cap.
+            model.add(end <= day_base + 1440 + 450)
         if window is not None:
             model.add(start >= window[0])
             model.add(end <= window[1])

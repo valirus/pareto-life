@@ -91,6 +91,31 @@ def test_csv_formula_injection_mitigated():
     assert sanitize_csv_cell("normal") == "normal"
     assert sanitize_csv_cell(5) == 5
 
+
+def test_csv_formula_injection_leading_whitespace_blocked():
+    # fix §9.8: leading whitespace must not hide the formula trigger
+    for value in (" =cmd", " +cmd", " -cmd", " @cmd", "\t=cmd", "  =HYPERLINK(A1)"):
+        assert sanitize_csv_cell(value) == "'" + value
+    assert sanitize_csv_cell("normal value") == "normal value"
+    assert sanitize_csv_cell("42 min") == "42 min"
+
+
+def test_ics_vtimezone_offsets_derived_from_zoneinfo():
+    # fix §9.x: VTIMEZONE offsets come from ZoneInfo at start_date, not fixed -05
+    raw = blocks_to_ics(SAMPLE_BLOCKS, date(2026, 7, 6), "America/New_York", sprint_id=11)
+    text = raw.decode("utf-8")
+    assert "TZID:America/New_York" in text
+    assert "TZOFFSETFROM:-0400" in text  # EDT in July
+    assert "TZOFFSETTO:-0400" in text
+    assert "TZNAME:EDT" in text
+
+    raw2 = blocks_to_ics(SAMPLE_BLOCKS, date(2026, 1, 5), "America/Lima", sprint_id=12)
+    text2 = raw2.decode("utf-8")
+    assert "TZID:America/Lima" in text2
+    assert "TZOFFSETFROM:-0500" in text2
+    assert "TZOFFSETTO:-0500" in text2
+    assert "TZNAME:-05" in text2
+
     evil = [
         {"name": "=cmd|' /C calc'!A0", "day": 0, "start_min": 600, "end_min": 630, "energy": "+high"},
         {"name": "Normal", "day": 0, "start_min": 630, "end_min": 660, "energy": "medium"},

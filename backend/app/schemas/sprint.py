@@ -1,7 +1,8 @@
 from datetime import date, datetime
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.schemas.optimize import DiffRow
 
@@ -12,6 +13,17 @@ class SprintIn(BaseModel):
     start_date: date
     timezone: str = "America/Lima"
     pareto_solution: dict[str, Any] | None = None
+
+    @field_validator("timezone")
+    @classmethod
+    def _validate_timezone(cls, v: str) -> str:
+        try:
+            ZoneInfo(v)
+        except Exception as exc:
+            raise ValueError(
+                f"zona horaria inválida: {v!r}; usa una clave IANA válida (p. ej. America/Lima)"
+            ) from exc
+        return v
 
 
 class ChooseIn(BaseModel):
