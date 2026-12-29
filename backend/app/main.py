@@ -7,6 +7,7 @@ from app.api import optimize as optimize_api
 from app.api import overhead as overhead_api
 from app.api import pillars as pillars_api
 from app.api import seed as seed_api
+from app.api import sprints as sprints_api
 from app.config import get_settings
 
 
@@ -34,6 +35,7 @@ def create_app() -> FastAPI:
     app.include_router(overhead_api.router)
     app.include_router(seed_api.router)
     app.include_router(optimize_api.router)
+    app.include_router(sprints_api.router)
 
     return app
 

@@ -1,0 +1,395 @@
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import date
+
+from ortools.sat.python import cp_model
+
+from app.optimizer.capacity import HORIZON_MIN, Capacity
+from app.optimizer.types import ActivitySpec
+
+H = HORIZON_MIN
+COMER_WINDOWS = ((420, 570), (750, 870), (1140, 1260))  # 07:00-09:30, 12:30-14:30, 19:00-21:00
+
+
+class BlocksInfeasible(Exception):
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.message = message
+
+
+def _parse_min(value) -> int:
+    if isinstance(value, (int, float)):
+        return int(value)
+    s = str(value).strip()
+    if ":" in s:
+        hh, mm = s.split(":", 1)
+        return int(hh) * 60 + int(mm)
+    return int(s)
+
+
+def _n_blocks(T: int, cmin: int, cmax: int) -> int:
+    if T <= 0:
+        return 0
+    if T < cmin:
+        raise BlocksInfeasible(
+            f"la actividad no admite {T} minutos con bloques de {cmin}-{cmax} min"
+        )
+    n_max = (T + cmin - 1) // cmin
+    for n in range(1, n_max + 1):
+        if n * cmax >= T and n * cmin <= T:
+            return n
+    raise BlocksInfeasible(
+        f"la actividad no admite {T} minutos con bloques de {cmin}-{cmax} min"
+    )
+
+
+def _is_dormir(spec: ActivitySpec) -> bool:
+    return spec.kind == "anchor_daily" and (
+        spec.energy == "rest" or spec.name.strip().lower().startswith("dormir")
+    )
+
+
+def _is_comer(spec: ActivitySpec) -> bool:
+    return spec.kind == "anchor_daily" and spec.name.strip().lower().startswith("comer")
+
+
+def _energy_window(energy: str) -> tuple[int, int] | None:
+    # start lower bound and end upper bound in minutes of day
+    if energy == "high":
+        return (360, 1200)  # 06:00 - 20:00 (mañana/tarde)
+    if energy == "low":
+        return (720, 1440)  # 12:00 - 24:00 (tarde/noche)
+    if energy == "rest":
+        return (1200, 1440)  # 20:00 - 24:00 (noche)
+    return None  # medium: libre
+
+
+@dataclass
+class _PlanBlock:
+    spec: ActivitySpec
+    idx: int
+    dur: object  # IntVar in stage A, int in stage B
+    fixed_day: int | None = None
+    window: tuple[int, int] | None = None
+    is_day: list = field(default_factory=list)
+    day: int | None = None
+
+
+@dataclass
+class _ScheduledBlock:
+    plan: _PlanBlock
+    start: object
+    end: object
+    interval: object
+
+
+def _plan_days(
+    specs: list[ActivitySpec],
+    allocations: dict[int, int],
+    capacity: Capacity,
+    start_date: date,
+    time_limit: float,
+    num_search_workers: int,
+):
+    model = cp_model.CpModel()
+    plans: list[_PlanBlock] = []
+    day_load: list[list] = [[] for _ in range(14)]
+    blocks_by_spec: dict[int, list[_PlanBlock]] = {}
+
+    for spec in sorted(specs, key=lambda s: (s.id, s.name)):
+        x = int(allocations.get(spec.id, 0) or 0)
+        if x <= 0:
+            continue
+        T = 2 * x
+        cmin, cmax = spec.chunk_min, spec.chunk_max
+        if cmin < 1 or cmin > cmax:
+            raise BlocksInfeasible(f"{spec.name}: rango de bloques inválido")
+        act_plans: list[_PlanBlock] = []
+
+        if _is_dormir(spec):
+            n = 14
+            target = max(n * cmin, min(T, n * cmax))
+            durs = []
+            for d in range(14):
+                dur = model.new_int_var(cmin, cmax, f"sleep_d_{d}")
+                b = _PlanBlock(spec, d, dur, fixed_day=d)
+                plans.append(b)
+                act_plans.append(b)
+                durs.append(dur)
+                day_load[d].append(dur)
+            model.add(sum(durs) == target)
+        elif _is_comer(spec):
+            n = 42
+            max_win = min(cmax, min(we - ws for ws, we in COMER_WINDOWS))
+            if max_win < cmin:
+                raise BlocksInfeasible(f"{spec.name}: bloque mínimo no cabe en ventana de comida")
+            target = max(n * cmin, min(T, n * cmax))
+            durs = []
+            idx = 0
+            for d in range(14):
+                for ws, we in COMER_WINDOWS:
+                    max_d = min(cmax, we - ws)
+                    if max_d < cmin:
+                        raise BlocksInfeasible(f"{spec.name}: ventana de comida inválida")
+                    dur = model.new_int_var(cmin, max_d, f"comer_d_{idx}")
+                    b = _PlanBlock(spec, idx, dur, fixed_day=d, window=(ws, we))
+                    plans.append(b)
+                    act_plans.append(b)
+                    durs.append(dur)
+                    day_load[d].append(dur)
+                    idx += 1
+            model.add(sum(durs) == target)
+        else:
+            n = _n_blocks(T, cmin, cmax)
+            if n == 0:
+                continue
+            durs = []
+            for bi in range(n):
+                dur = model.new_int_var(cmin, cmax, f"dur_{spec.id}_{bi}")
+                is_day = [model.new_bool_var(f"isday_{spec.id}_{bi}_{d}") for d in range(14)]
+                model.add_exactly_one(is_day)
+                b = _PlanBlock(spec, bi, dur, is_day=is_day)
+                plans.append(b)
+                act_plans.append(b)
+                durs.append(dur)
+                for d in range(14):
+                    contrib = model.new_int_var(0, cmax, f"dload_{spec.id}_{bi}_{d}")
+                    model.add(contrib == dur).only_enforce_if(is_day[d])
+                    model.add(contrib == 0).only_enforce_if(is_day[d].Not())
+                    day_load[d].append(contrib)
+            model.add(sum(durs) == T)
+
+            if spec.kind == "flexible_deliverable":
+                target_days = min(n // 2, 5)
+                if target_days > 0:
+                    for week in (0, 1):
+                        presence_vars = []
+                        for d in range(week * 7, week * 7 + 7):
+                            p_day = model.new_bool_var(f"pres_{spec.id}_{week}_{d}")
+                            model.add_max_equality(p_day, [b.is_day[d] for b in act_plans])
+                            presence_vars.append(p_day)
+                        model.add(sum(presence_vars) >= target_days)
+
+        blocks_by_spec[spec.id] = act_plans
+
+    for d in range(14):
+        model.add(sum(day_load[d]) <= capacity.U_d)
+
+    solver = cp_model.CpSolver()
+    solver.parameters.random_seed = 42
+    solver.parameters.max_time_in_seconds = time_limit
+    solver.parameters.num_search_workers = num_search_workers
+    status = solver.solve(model)
+    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        raise BlocksInfeasible(
+            f"no se pudo repartir los bloques en los 14 días (estado {solver.status_name(status)})"
+        )
+    for b in plans:
+        b.dur = int(solver.value(b.dur))
+        if b.fixed_day is not None:
+            b.day = b.fixed_day
+        else:
+            b.day = next(d for d in range(14) if solver.value(b.is_day[d]))
+    return plans
+
+
+def _schedule_times(
+    plans: list[_PlanBlock],
+    start_date: date,
+    blocked_intervals: list[tuple[int, int]],
+    energy_hard: bool,
+    time_limit: float,
+    num_search_workers: int,
+):
+    model = cp_model.CpModel()
+    scheduled: list[_ScheduledBlock] = []
+    objective_terms = []
+
+    for b in plans:
+        spec = b.spec
+        dur = int(b.dur)
+        day = int(b.day)
+        day_base = day * 1440
+        window = None
+        if _is_dormir(spec):
+            lo, hi = day_base + 1260, day_base + 1380
+        elif _is_comer(spec) and b.window is not None:
+            ws, we = b.window
+            lo = day_base + ws
+            hi = day_base + we - dur
+            window = (day_base + ws, day_base + we)
+        else:
+            win = _energy_window(spec.energy)
+            if win is not None and energy_hard:
+                e_lo, e_hi = win
+                lo = day_base + e_lo
+                hi = day_base + e_hi - dur
+            else:
+                lo = day_base
+                hi = day_base + 1440 - dur
+        if lo > hi:
+            if energy_hard and not (_is_dormir(spec) or _is_comer(spec)):
+                # infeasible under hard energy -> signal via invalid model
+                m = cp_model.CpModel()
+                m.add(0 == 1)
+                solver = cp_model.CpSolver()
+                solver.parameters.max_time_in_seconds = time_limit
+                solver.parameters.num_search_workers = num_search_workers
+                solver.solve(m)
+                return solver, cp_model.INFEASIBLE, []
+            raise BlocksInfeasible(
+                f"{spec.name}: el bloque de {dur} min no cabe en su ventana del día {day + 1}"
+            )
+        start = model.new_int_var(lo, hi, f"s_{spec.id}_{b.idx}")
+        end = model.new_int_var(lo + dur, hi + dur, f"e_{spec.id}_{b.idx}")
+        model.add(end == start + dur)
+        iv = model.new_interval_var(start, dur, end, f"iv_{spec.id}_{b.idx}")
+        if _is_dormir(spec):
+            if day < 13:
+                model.add(end <= day_base + 1440 + 450)
+            else:
+                model.add(end <= H + 540)
+        if window is not None:
+            model.add(start >= window[0])
+            model.add(end <= window[1])
+
+        # energy soft deviation (only for non-anchor flexible blocks)
+        if not _is_dormir(spec) and not _is_comer(spec):
+            win = _energy_window(spec.energy)
+            if win is not None and not energy_hard:
+                e_lo, e_hi = win
+                dev = model.new_bool_var(f"edev_{spec.id}_{b.idx}")
+                model.add(start >= day_base + e_lo).only_enforce_if(dev.Not())
+                model.add(end <= day_base + e_hi).only_enforce_if(dev.Not())
+                objective_terms.append(300 * dev)
+
+        # preferred slots bonus for fixed_preferred (never forced)
+        if spec.kind == "fixed_preferred":
+            slots = list(spec.fixed_slots or [])
+            if not slots and spec.name.strip().lower() in {"congregación", "congregacion"}:
+                slots = [{"dow": 6, "start": "09:00", "end": "12:00"}]
+            slot_bools = []
+            weekday = (start_date.weekday() + day) % 7
+            for slot in slots:
+                try:
+                    dow = int(slot.get("dow", 0))
+                    s_min = _parse_min(slot.get("start", 0))
+                    e_min = _parse_min(slot.get("end", 0))
+                except Exception:
+                    continue
+                if weekday != dow or e_min <= s_min:
+                    continue
+                slot_lo = day_base + s_min
+                slot_hi = day_base + e_min
+                if slot_hi - slot_lo < dur:
+                    continue
+                ps = model.new_bool_var(f"pref_{spec.id}_{b.idx}_{s_min}")
+                model.add(start >= slot_lo).only_enforce_if(ps)
+                model.add(end <= slot_hi).only_enforce_if(ps)
+                slot_bools.append(ps)
+            if slot_bools:
+                pref = model.new_bool_var(f"prefany_{spec.id}_{b.idx}")
+                model.add_max_equality(pref, slot_bools)
+                objective_terms.append(2 * (1 - pref))
+
+        scheduled.append(_ScheduledBlock(b, start, end, iv))
+
+    intervals = [s.interval for s in scheduled]
+    for k, (bs, be) in enumerate(blocked_intervals):
+        s0 = max(0, int(bs))
+        e0 = min(H + 540, int(be))
+        if e0 <= s0:
+            continue
+        iv = model.new_interval_var(s0, e0 - s0, e0, f"blocked_{k}")
+        intervals.append(iv)
+    model.add_no_overlap(intervals)
+    if objective_terms:
+        model.minimize(sum(objective_terms))
+
+    solver = cp_model.CpSolver()
+    solver.parameters.random_seed = 42
+    solver.parameters.max_time_in_seconds = time_limit
+    solver.parameters.num_search_workers = num_search_workers
+    status = solver.solve(model)
+    if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
+        return solver, status, []
+    return solver, status, scheduled
+
+
+def generate_blocks(
+    specs: list[ActivitySpec],
+    allocations: dict[int, int],
+    capacity: Capacity,
+    start_date: date,
+    timezone: str = "America/Lima",
+    blocked_intervals: list[tuple[int, int]] | None = None,
+    time_limit: float = 5.0,
+    num_search_workers: int = 1,
+) -> dict:
+    blocked = blocked_intervals or []
+    plans = _plan_days(specs, allocations, capacity, start_date, time_limit, num_search_workers)
+
+    energy_relaxed = False
+    solver, status, scheduled = _schedule_times(
+        plans, start_date, blocked, True, time_limit, num_search_workers
+    )
+    if not scheduled and status in (cp_model.INFEASIBLE, cp_model.MODEL_INVALID):
+        energy_relaxed = True
+        solver, status, scheduled = _schedule_times(
+            plans, start_date, blocked, False, time_limit, num_search_workers
+        )
+    if not scheduled:
+        raise BlocksInfeasible(
+            f"no se pudo ubicar los bloques en 14 días (estado {solver.status_name(status)})"
+        )
+
+    out_blocks = []
+    for sb in sorted(scheduled, key=lambda item: (solver.value(item.start), item.plan.spec.id, item.plan.idx)):
+        start = int(solver.value(sb.start))
+        end = int(solver.value(sb.end))
+        spec = sb.plan.spec
+        day = start // 1440
+        row = {
+            "activity_id": spec.id,
+            "name": spec.name,
+            "day": int(day),
+            "start_min": start,
+            "end_min": end,
+            "energy": spec.energy,
+        }
+        if spec.kind == "flexible_deliverable":
+            row["deliverable_week"] = 1 if day < 7 else 2
+        out_blocks.append(row)
+
+    deliverables = []
+    for spec in sorted(specs, key=lambda s: (s.id, s.name)):
+        x = int(allocations.get(spec.id, 0) or 0)
+        if x <= 0 or spec.kind != "flexible_deliverable":
+            continue
+        T = 2 * x
+        try:
+            n = _n_blocks(T, spec.chunk_min, spec.chunk_max)
+        except BlocksInfeasible:
+            continue
+        target_days = min(n // 2, 5)
+        for week in (1, 2):
+            deliverables.append(
+                {
+                    "activity": spec.name,
+                    "activity_id": spec.id,
+                    "week": week,
+                    "quota_min": x,
+                    "target_days": target_days,
+                    "done_min": 0,
+                }
+            )
+
+    return {
+        "blocks": out_blocks,
+        "deliverables": deliverables,
+        "energy_relaxed": energy_relaxed,
+        "solver_status": solver.status_name(status),
+        "solver": "cpsat",
+        "timezone": timezone,
+    }

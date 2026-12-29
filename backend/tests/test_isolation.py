@@ -77,6 +77,22 @@ def test_mass_assignment_ignored(client, auth_headers):
     assert upd.json()["priority"] == 4
 
 
+def test_sprint_isolation(client, auth_headers):
+    ha = auth_headers("alice@example.com")
+    hb = auth_headers("bob@example.com")
+    r = client.post("/api/sprints", headers=ha, json={"start_date": "2026-01-05"})
+    assert r.status_code == 201
+    sid = r.json()["id"]
+    # 1: B GET sprint of A -> 404 (no ID oracle)
+    assert client.get(f"/api/sprints/{sid}", headers=hb).status_code == 404
+    assert client.post(f"/api/sprints/{sid}/choose", headers=hb, json={"pareto_solution": {"allocations": {}}}).status_code == 404
+    assert client.post(f"/api/sprints/{sid}/deliverables/0/progress", headers=hb, json={"done_min": 1}).status_code == 404
+    # 4: B reoptimize sprint of A -> 404
+    assert client.post(f"/api/sprints/{sid}/reoptimize", headers=hb, json={"lost_minutes": 60}).status_code == 404
+    # list only own
+    assert client.get("/api/sprints", headers=hb).json() == []
+
+
 def test_seed_never_overwrites_other_user(client, auth_headers):
     ha = auth_headers("alice@example.com")
     hb = auth_headers("bob@example.com")
