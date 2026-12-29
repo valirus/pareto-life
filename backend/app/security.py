@@ -26,7 +26,6 @@ def create_access_token(user_id: int) -> tuple[str, int]:
     payload = {
         "sub": str(user_id),
         "exp": datetime.now(timezone.utc) + timedelta(seconds=expires_in),
-        "iat": datetime.now(timezone.utc),
     }
     token = jwt.encode(payload, settings.secret_key, algorithm="HS256")
     return token, expires_in
