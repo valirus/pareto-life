@@ -12,7 +12,12 @@ class Base(DeclarativeBase):
 
 _settings = get_settings()
 _connect_args = {"check_same_thread": False} if _settings.sqlalchemy_url.startswith("sqlite") else {}
-engine = create_engine(_settings.sqlalchemy_url, connect_args=_connect_args, future=True)
+engine = create_engine(
+    _settings.sqlalchemy_url,
+    connect_args=_connect_args,
+    pool_pre_ping=True,
+    future=True,
+)
 
 if _settings.sqlalchemy_url.startswith("sqlite"):
 
