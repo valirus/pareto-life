@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import activities as activities_api
+from app.api import ai as ai_api
 from app.api import auth as auth_api
 from app.api import export as export_api
 from app.api import optimize as optimize_api
@@ -38,6 +39,7 @@ def create_app() -> FastAPI:
     app.include_router(optimize_api.router)
     app.include_router(sprints_api.router)
     app.include_router(export_api.router)
+    app.include_router(ai_api.router)
 
     return app
 

@@ -1,0 +1,160 @@
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException, Request
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.ai.router import resolve_active_provider, run_chat
+from app.api.deps import get_current_user
+from app.db import get_db
+from app.models.chat import ChatMessage
+from app.models.sprint import Sprint
+from app.models.user import User
+from app.schemas.ai import (
+    ApplyIn,
+    ApplyOut,
+    ChatIn,
+    ChatOut,
+    ProviderOut,
+    SimulateIn,
+    SimulateOut,
+)
+from app.services.ai_patch_service import (
+    PatchApplyError,
+    PatchConflictError,
+    activity_dicts_for_user,
+    apply_patch,
+    filter_patch_for_activities,
+    simulate_patch,
+)
+
+router = APIRouter(prefix="/api/ai", tags=["ai"])
+
+MAX_REQUEST_BYTES = 8 * 1024
+
+
+async def enforce_payload_limit(request: Request) -> None:
+    body = await request.body()
+    if len(body) > MAX_REQUEST_BYTES:
+        raise HTTPException(status_code=422, detail="El payload excede 8 KB")
+
+
+@router.get("/providers", response_model=ProviderOut)
+def get_providers(_: User = Depends(get_current_user)) -> ProviderOut:
+    return ProviderOut(active=resolve_active_provider())
+
+
+@router.post(
+    "/chat",
+    response_model=ChatOut,
+    dependencies=[Depends(enforce_payload_limit)],
+)
+def chat(
+    payload: ChatIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ChatOut:
+    message = payload.message.strip()
+    if not message:
+        raise HTTPException(status_code=422, detail="El mensaje no puede estar vacío")
+
+    sprint: Sprint | None = None
+    if payload.sprint_id is not None:
+        sprint = db.scalar(
+            select(Sprint).where(
+                Sprint.id == payload.sprint_id, Sprint.user_id == user.id
+            )
+        )
+        if sprint is None:
+            raise HTTPException(status_code=404, detail="Sprint not found")
+
+    activities = activity_dicts_for_user(db, user.id)
+    reply, patch, provider = run_chat(
+        message,
+        activities,
+        sprint.start_date if sprint is not None else None,
+    )
+
+    if patch is not None:
+        filtered, notes = filter_patch_for_activities(patch, activities)
+        if filtered is None:
+            detail = "; ".join(notes) if notes else "no hay operaciones válidas"
+            reply = f"{reply} No apliqué cambios: {detail}"
+            patch = None
+        else:
+            if notes:
+                reply = f"{reply} Nota: {'; '.join(notes)}"
+            patch = filtered
+
+    user_msg = ChatMessage(
+        user_id=user.id,
+        sprint_id=sprint.id if sprint is not None else None,
+        role="user",
+        content=message,
+        provider=provider,
+    )
+    assistant_msg = ChatMessage(
+        user_id=user.id,
+        sprint_id=sprint.id if sprint is not None else None,
+        role="assistant",
+        content=reply,
+        patch_json=patch.model_dump(mode="json") if patch is not None else None,
+        patch_status="proposed" if patch is not None else None,
+        provider=provider,
+    )
+    db.add(user_msg)
+    db.add(assistant_msg)
+    db.commit()
+    db.refresh(assistant_msg)
+
+    return ChatOut(
+        reply=reply,
+        patch=patch,
+        patch_id=assistant_msg.id if patch is not None else None,
+        provider=provider,
+    )
+
+
+@router.post(
+    "/patches/{patch_id}/simulate",
+    response_model=SimulateOut,
+    dependencies=[Depends(enforce_payload_limit)],
+)
+def simulate(
+    patch_id: int,
+    payload: SimulateIn | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> SimulateOut:
+    try:
+        out = simulate_patch(db, user.id, patch_id)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Patch not found")
+    except PatchConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except PatchApplyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return SimulateOut(**out)
+
+
+@router.post(
+    "/patches/{patch_id}/apply",
+    response_model=ApplyOut,
+    dependencies=[Depends(enforce_payload_limit)],
+)
+def apply(
+    patch_id: int,
+    payload: ApplyIn | None = None,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ApplyOut:
+    confirm = bool(payload.confirm) if payload is not None else False
+    try:
+        sprint_id = apply_patch(db, user.id, patch_id, confirm)
+    except LookupError:
+        raise HTTPException(status_code=404, detail="Patch not found")
+    except PatchConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except PatchApplyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    return ApplyOut(sprint_id=sprint_id)

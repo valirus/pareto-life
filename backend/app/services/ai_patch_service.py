@@ -1,0 +1,603 @@
+from __future__ import annotations
+
+from dataclasses import replace
+from datetime import date
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.ai.schema import (
+    ConstraintPatch,
+    PatchOp,
+    PatchOpType,
+    normalize_add_activity_value,
+)
+from app.api.optimize import load_user_capacity, load_user_specs
+from app.models.activity import Activity, ActivityKind, EnergyLevel
+from app.models.chat import ChatMessage
+from app.models.overhead import OverheadBuffer
+from app.models.pillar import Pillar
+from app.models.sprint import Sprint
+from app.optimizer.axes import partition_axes
+from app.optimizer.blocks import BlocksInfeasible, generate_blocks
+from app.optimizer.capacity import useful_capacity
+from app.optimizer.pareto import maximize_utility, score_axes
+from app.optimizer.types import ActivitySpec
+from app.schemas.sprint import CrisisIn, UrgentEventIn
+from app.services.diff_service import build_diff
+from app.services.reoptimize_service import CrisisError, parse_crisis
+from app.services.seed_service import PILLAR_COLORS
+
+
+class PatchConflictError(RuntimeError):
+    pass
+
+
+class PatchApplyError(ValueError):
+    pass
+
+
+def filter_patch_for_activities(
+    patch: ConstraintPatch, activities: list[dict[str, Any]]
+) -> tuple[ConstraintPatch | None, list[str]]:
+    """Discard ops referencing unknown/duplicate activities or invalid merged bands."""
+    notes: list[str] = []
+    if patch.notes:
+        notes.append(patch.notes)
+    by_name = {str(a["name"]): a for a in activities}
+    working = {
+        name: {
+            "min_min_week": int(a.get("min_min_week", 0)),
+            "target_min_week": int(a.get("target_min_week", 0)),
+            "max_min_week": int(a.get("max_min_week", 0)),
+        }
+        for name, a in by_name.items()
+    }
+    known_names = {name.casefold() for name in by_name}
+    kept: list[PatchOp] = []
+
+    for op in patch.ops:
+        if op.op == PatchOpType.add_activity:
+            value = normalize_add_activity_value(op.value)
+            if value["name"].casefold() in known_names:
+                notes.append(f"add_activity descartada: ya existe «{value['name']}»")
+                continue
+            known_names.add(value["name"].casefold())
+            kept.append(op)
+            continue
+        if op.op in {PatchOpType.set_buffer, PatchOpType.add_urgent_event}:
+            kept.append(op)
+            continue
+
+        activity_name = op.activity or ""
+        if activity_name not in by_name:
+            notes.append(f"{op.op.value} descartada: actividad desconocida «{activity_name}»")
+            continue
+
+        if op.op == PatchOpType.set_band:
+            merged = dict(working[activity_name])
+            for key, value in op.value.items():
+                merged[key] = int(value)
+            if not (
+                merged["min_min_week"]
+                <= merged["target_min_week"]
+                <= merged["max_min_week"]
+            ):
+                notes.append(
+                    f"set_band descartada para «{activity_name}»: min <= target <= max inválido"
+                )
+                continue
+            working[activity_name] = merged
+        if op.op == PatchOpType.disable_activity:
+            # Disabled activities can no longer receive band edits later in the patch.
+            kept.append(op)
+            continue
+        kept.append(op)
+
+    if not kept:
+        return None, notes
+    merged_notes = "; ".join(notes) if notes else None
+    if merged_notes and len(merged_notes) > 1000:
+        merged_notes = merged_notes[:997] + "..."
+    filtered = ConstraintPatch(
+        schema_version=patch.schema_version,
+        intent=patch.intent,
+        ops=kept,
+        notes=merged_notes,
+    )
+    return filtered, notes
+
+
+def _merge_intervals(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    ordered = sorted((int(s), int(e)) for s, e in intervals if e > s)
+    merged: list[tuple[int, int]] = []
+    for s, e in ordered:
+        if merged and s <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], e))
+        else:
+            merged.append((s, e))
+    return merged
+
+
+def _urgent_events_from_patch(patch: ConstraintPatch) -> list[dict[str, str]]:
+    events: list[dict[str, str]] = []
+    for op in patch.ops:
+        if op.op == PatchOpType.add_urgent_event:
+            events.append(
+                {
+                    "title": str(op.value["title"]).strip(),
+                    "start": str(op.value["start"]),
+                    "end": str(op.value["end"]),
+                }
+            )
+    return events
+
+
+def _blocked_from_events(
+    events: list[dict[str, str]], start_date: date, timezone: str
+) -> list[tuple[int, int]]:
+    blocked: list[tuple[int, int]] = []
+    for event in events:
+        try:
+            payload = CrisisIn(
+                urgent_event=UrgentEventIn(
+                    title=event["title"], start=event["start"], end=event["end"]
+                )
+            )
+            intervals, _ = parse_crisis(start_date, timezone, payload)
+        except (CrisisError, ValueError) as exc:
+            raise PatchApplyError(f"Evento urgente inválido: {exc}") from exc
+        blocked.extend(intervals)
+    return _merge_intervals(blocked)
+
+
+def _activity_dicts(specs: list[ActivitySpec]) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": s.id,
+            "name": s.name,
+            "pillar": s.pillar,
+            "min_min_week": s.min_min_week,
+            "target_min_week": s.target_min_week,
+            "max_min_week": s.max_min_week,
+            "priority": s.priority,
+            "kind": s.kind,
+            "energy": s.energy,
+            "chunk_min": s.chunk_min,
+            "chunk_max": s.chunk_max,
+        }
+        for s in specs
+    ]
+
+
+def activity_dicts_for_user(db: Session, user_id: int) -> list[dict[str, Any]]:
+    return _activity_dicts(load_user_specs(db, user_id))
+
+
+def _owned_patch(db: Session, user_id: int, patch_id: int) -> ChatMessage:
+    msg = db.scalar(
+        select(ChatMessage).where(
+            ChatMessage.id == patch_id,
+            ChatMessage.user_id == user_id,
+            ChatMessage.role == "assistant",
+        )
+    )
+    if msg is None or not isinstance(msg.patch_json, dict):
+        raise LookupError("Patch not found")
+    return msg
+
+
+def _parse_stored_patch(msg: ChatMessage) -> ConstraintPatch:
+    try:
+        return ConstraintPatch.model_validate(msg.patch_json)
+    except Exception as exc:
+        raise PatchApplyError(f"Patch almacenado inválido: {exc}") from exc
+
+
+def _base_sprint_for_simulate(db: Session, user_id: int, msg: ChatMessage) -> Sprint | None:
+    if msg.sprint_id is not None:
+        sprint = db.scalar(
+            select(Sprint).where(Sprint.id == msg.sprint_id, Sprint.user_id == user_id)
+        )
+        if sprint is not None:
+            return sprint
+    return db.scalar(
+        select(Sprint)
+        .where(
+            Sprint.user_id == user_id,
+            Sprint.blocks_json.is_not(None),
+            Sprint.pareto_choice_json.is_not(None),
+        )
+        .order_by(Sprint.created_at.desc(), Sprint.id.desc())
+        .limit(1)
+    )
+
+
+def _simulated_specs(
+    db: Session, user_id: int, patch: ConstraintPatch
+) -> tuple[
+    list[ActivitySpec],
+    list[ActivitySpec],
+    int,
+    int,
+    list[dict[str, str]],
+]:
+    """Return (all_specs, active_specs, buffer_pct, fixed_overhead, urgent_events)."""
+    specs = load_user_specs(db, user_id)
+    overhead = db.get(OverheadBuffer, user_id)
+    buffer_pct = overhead.buffer_pct if overhead else 10
+    fixed_overhead = overhead.fixed_overhead_min_week if overhead else 0
+
+    by_id = {s.id: replace(s) for s in specs}
+    by_name = {s.name: s.id for s in specs}
+    order = [s.id for s in specs]
+    next_id = max(order or [0]) + 1
+    urgent_events: list[dict[str, str]] = []
+
+    for op in patch.ops:
+        if op.op == PatchOpType.set_buffer:
+            buffer_pct = int(op.value["buffer_pct"])
+            continue
+        if op.op == PatchOpType.add_urgent_event:
+            urgent_events.append(
+                {
+                    "title": str(op.value["title"]).strip(),
+                    "start": str(op.value["start"]),
+                    "end": str(op.value["end"]),
+                }
+            )
+            continue
+        if op.op == PatchOpType.add_activity:
+            value = normalize_add_activity_value(op.value)
+            if value["name"].casefold() in {name.casefold() for name in by_name}:
+                raise PatchApplyError(f"La actividad «{value['name']}» ya existe")
+            spec = ActivitySpec(
+                id=next_id,
+                name=value["name"],
+                pillar=value["pillar"],
+                min_min_week=value["min_min_week"],
+                target_min_week=value["target_min_week"],
+                max_min_week=value["max_min_week"],
+                priority=value["priority"],
+                kind=value["kind"],
+                energy=value["energy"],
+                chunk_min=value["chunk_min"],
+                chunk_max=value["chunk_max"],
+                fixed_slots=[],
+                active=True,
+            )
+            by_id[spec.id] = spec
+            by_name[spec.name] = spec.id
+            order.append(spec.id)
+            next_id += 1
+            continue
+
+        activity_name = op.activity or ""
+        if activity_name not in by_name:
+            raise PatchApplyError(f"Actividad desconocida «{activity_name}»")
+        spec = by_id[by_name[activity_name]]
+        if op.op == PatchOpType.set_band:
+            updated = replace(spec)
+            for key in ("min_min_week", "target_min_week", "max_min_week"):
+                if key in op.value:
+                    setattr(updated, key, int(op.value[key]))
+            if not (
+                updated.min_min_week <= updated.target_min_week <= updated.max_min_week
+            ):
+                raise PatchApplyError(
+                    f"Bandas inválidas para «{activity_name}»: min <= target <= max"
+                )
+            by_id[spec.id] = updated
+        elif op.op == PatchOpType.set_priority:
+            by_id[spec.id] = replace(spec, priority=int(op.value["priority"]))
+        elif op.op == PatchOpType.set_energy:
+            by_id[spec.id] = replace(spec, energy=str(op.value["energy"]))
+        elif op.op == PatchOpType.disable_activity:
+            by_id[spec.id] = replace(spec, active=False)
+
+    all_specs = [by_id[i] for i in order]
+    active_specs = [s for s in all_specs if s.active]
+    return all_specs, active_specs, buffer_pct, fixed_overhead, urgent_events
+
+
+def _allocations_from_sprint(sprint: Sprint | None) -> dict[int, int]:
+    if sprint is None or not isinstance(sprint.pareto_choice_json, dict):
+        return {}
+    raw = sprint.pareto_choice_json.get("allocations")
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[int, int] = {}
+    for key, value in raw.items():
+        try:
+            out[int(key)] = int(value)
+        except (TypeError, ValueError):
+            continue
+    return out
+
+
+def simulate_patch(db: Session, user_id: int, patch_id: int) -> dict[str, Any]:
+    msg = _owned_patch(db, user_id, patch_id)
+    if msg.patch_status == "applied":
+        raise PatchConflictError("El patch ya fue aplicado")
+    patch = _parse_stored_patch(msg)
+    base = _base_sprint_for_simulate(db, user_id, msg)
+    start_date = base.start_date if base is not None else date.today()
+    timezone = base.timezone if base is not None else "America/Lima"
+
+    all_specs, active_specs, buffer_pct, fixed_overhead, events = _simulated_specs(
+        db, user_id, patch
+    )
+    capacity = useful_capacity(buffer_pct, fixed_overhead)
+    blocked = _blocked_from_events(events, start_date, timezone)
+
+    alloc_a = _allocations_from_sprint(base)
+    summary: dict[str, Any] = {
+        "capacity_min": capacity.U,
+        "buffer_pct": buffer_pct,
+        "n_ops": len(patch.ops),
+        "urgent_events": events,
+    }
+    if not active_specs:
+        msg.patch_status = "simulated"
+        db.commit()
+        return {
+            "diff_preview": [],
+            "plan_b_summary": {**summary, "error": "No quedan actividades activas"},
+            "feasible": False,
+        }
+
+    x_vec, status = maximize_utility(active_specs, capacity.U, solver="milp")
+    if x_vec is None:
+        msg.patch_status = "simulated"
+        db.commit()
+        return {
+            "diff_preview": [],
+            "plan_b_summary": {
+                **summary,
+                "error": f"No se pudo optimizar con capacidad {capacity.U} (estado {status})",
+            },
+            "feasible": False,
+        }
+
+    alloc_b: dict[int, int] = {s.id: 0 for s in all_specs}
+    for idx, spec in enumerate(active_specs):
+        alloc_b[spec.id] = int(x_vec[idx])
+    active_alloc = {s.id: alloc_b[s.id] for s in active_specs}
+    diff_rows, total_loss = build_diff(all_specs, alloc_a, alloc_b)
+    groups = partition_axes(active_specs)
+    axis_scores = score_axes(active_specs, groups, x_vec)
+
+    feasible = True
+    error: str | None = None
+    energy_relaxed = False
+    n_blocks = 0
+    try:
+        result = generate_blocks(
+            active_specs,
+            active_alloc,
+            capacity,
+            start_date,
+            timezone=timezone,
+            blocked_intervals=blocked,
+        )
+        energy_relaxed = bool(result["energy_relaxed"])
+        n_blocks = len(result["blocks"])
+    except BlocksInfeasible as exc:
+        feasible = False
+        error = exc.message
+
+    summary.update(
+        {
+            "start_date": start_date.isoformat(),
+            "timezone": timezone,
+            "allocations": {str(k): int(v) for k, v in alloc_b.items()},
+            "axis_scores": [round(v, 4) for v in axis_scores],
+            "utility_loss_total": total_loss,
+            "energy_relaxed": energy_relaxed,
+            "n_blocks": n_blocks,
+        }
+    )
+    if error:
+        summary["error"] = error
+
+    msg.patch_status = "simulated"
+    db.commit()
+    return {"diff_preview": diff_rows, "plan_b_summary": summary, "feasible": feasible}
+
+
+def _apply_ops_to_db(db: Session, user_id: int, patch: ConstraintPatch) -> None:
+    acts = list(db.scalars(select(Activity).where(Activity.user_id == user_id)))
+    by_name = {a.name: a for a in acts}
+    pillars = list(db.scalars(select(Pillar).where(Pillar.user_id == user_id)))
+    pillar_by_name = {p.name: p for p in pillars}
+    max_pos = max((a.position for a in acts), default=-1)
+    max_pillar_pos = max((p.position for p in pillars), default=-1)
+
+    for op in patch.ops:
+        if op.op == PatchOpType.set_buffer:
+            overhead = db.get(OverheadBuffer, user_id)
+            if overhead is None:
+                overhead = OverheadBuffer(
+                    user_id=user_id,
+                    buffer_pct=int(op.value["buffer_pct"]),
+                    fixed_overhead_min_week=0,
+                )
+                db.add(overhead)
+            else:
+                overhead.buffer_pct = int(op.value["buffer_pct"])
+            continue
+        if op.op == PatchOpType.add_urgent_event:
+            continue
+        if op.op == PatchOpType.add_activity:
+            value = normalize_add_activity_value(op.value)
+            if value["name"].casefold() in {n.casefold() for n in by_name}:
+                raise PatchApplyError(f"La actividad «{value['name']}» ya existe")
+            pillar = pillar_by_name.get(value["pillar"])
+            if pillar is None:
+                # Reuse a case-insensitive match if present.
+                pillar = next(
+                    (
+                        p
+                        for p in pillars
+                        if p.name.casefold() == value["pillar"].casefold()
+                    ),
+                    None,
+                )
+            if pillar is None:
+                max_pillar_pos += 1
+                pillar = Pillar(
+                    user_id=user_id,
+                    name=value["pillar"][:60],
+                    color=PILLAR_COLORS.get(value["pillar"], "#5A574B"),
+                    position=max_pillar_pos,
+                )
+                db.add(pillar)
+                db.flush()
+                pillars.append(pillar)
+                pillar_by_name[pillar.name] = pillar
+            max_pos += 1
+            act = Activity(
+                user_id=user_id,
+                pillar_id=pillar.id,
+                name=value["name"],
+                min_min_week=value["min_min_week"],
+                target_min_week=value["target_min_week"],
+                max_min_week=value["max_min_week"],
+                priority=value["priority"],
+                kind=ActivityKind(value["kind"]),
+                energy=EnergyLevel(value["energy"]),
+                chunk_min=value["chunk_min"],
+                chunk_max=value["chunk_max"],
+                fixed_slots=None,
+                position=max_pos,
+                active=True,
+            )
+            db.add(act)
+            db.flush()
+            by_name[act.name] = act
+            continue
+
+        activity_name = op.activity or ""
+        act = by_name.get(activity_name)
+        if act is None:
+            raise PatchApplyError(f"La actividad «{activity_name}» ya no existe")
+        if op.op == PatchOpType.set_band:
+            merged = {
+                "min_min_week": act.min_min_week,
+                "target_min_week": act.target_min_week,
+                "max_min_week": act.max_min_week,
+            }
+            for key, value in op.value.items():
+                merged[key] = int(value)
+            if not (
+                merged["min_min_week"]
+                <= merged["target_min_week"]
+                <= merged["max_min_week"]
+            ):
+                raise PatchApplyError(
+                    f"Bandas inválidas para «{activity_name}»: min <= target <= max"
+                )
+            act.min_min_week = merged["min_min_week"]
+            act.target_min_week = merged["target_min_week"]
+            act.max_min_week = merged["max_min_week"]
+        elif op.op == PatchOpType.set_priority:
+            act.priority = int(op.value["priority"])
+        elif op.op == PatchOpType.set_energy:
+            act.energy = EnergyLevel(str(op.value["energy"]))
+        elif op.op == PatchOpType.disable_activity:
+            act.active = False
+
+
+def apply_patch(db: Session, user_id: int, patch_id: int, confirm: bool) -> int:
+    msg = _owned_patch(db, user_id, patch_id)
+    if not confirm:
+        raise PatchConflictError("Se requiere confirm: true para aplicar el patch")
+    if msg.patch_status == "applied":
+        raise PatchConflictError("El patch ya fue aplicado")
+    patch = _parse_stored_patch(msg)
+
+    source: Sprint | None = None
+    if msg.sprint_id is not None:
+        source = db.scalar(
+            select(Sprint).where(Sprint.id == msg.sprint_id, Sprint.user_id == user_id)
+        )
+
+    start_date = source.start_date if source is not None else date.today()
+    timezone = source.timezone if source is not None else "America/Lima"
+    events = _urgent_events_from_patch(patch)
+    try:
+        blocked = _blocked_from_events(events, start_date, timezone)
+        _apply_ops_to_db(db, user_id, patch)
+        db.flush()
+
+        has_chosen_plan = bool(
+            source is not None and source.blocks_json is not None and source.pareto_choice_json
+        )
+        if has_chosen_plan:
+            specs = load_user_specs(db, user_id)
+            if not specs:
+                raise PatchApplyError("No quedan actividades activas")
+            capacity = load_user_capacity(db, user_id)
+            x_vec, status = maximize_utility(specs, capacity.U, solver="milp")
+            if x_vec is None:
+                raise PatchApplyError(
+                    f"No se pudo optimizar con capacidad {capacity.U} (estado {status})"
+                )
+            alloc = {spec.id: int(x_vec[i]) for i, spec in enumerate(specs)}
+            try:
+                result = generate_blocks(
+                    specs,
+                    alloc,
+                    capacity,
+                    start_date,
+                    timezone=timezone,
+                    blocked_intervals=blocked,
+                )
+            except BlocksInfeasible as exc:
+                raise PatchApplyError(exc.message) from exc
+            groups = partition_axes(specs)
+            axis_scores = score_axes(specs, groups, x_vec)
+            choice = {
+                "allocations": {str(k): int(v) for k, v in alloc.items()},
+                "axis_scores": [round(v, 4) for v in axis_scores],
+                "solver": "milp",
+                "feasible": True,
+                "energy_relaxed": bool(result["energy_relaxed"]),
+                "urgent_events": events,
+                "source_patch_id": patch_id,
+            }
+            new_sprint = Sprint(
+                user_id=user_id,
+                start_date=start_date,
+                timezone=timezone,
+                status="active",
+                pareto_choice_json=choice,
+                blocks_json=result["blocks"],
+                deliverables_json=result["deliverables"],
+                parent_sprint_id=source.id,
+                label="IA",
+            )
+            db.add(new_sprint)
+            db.flush()
+            result_sprint_id = new_sprint.id
+        elif source is not None:
+            # Applying constraints to an existing draft keeps the draft as-is.
+            result_sprint_id = source.id
+        else:
+            draft = Sprint(
+                user_id=user_id,
+                start_date=date.today(),
+                timezone="America/Lima",
+                status="active",
+            )
+            db.add(draft)
+            db.flush()
+            result_sprint_id = draft.id
+
+        msg.patch_status = "applied"
+        db.commit()
+        return result_sprint_id
+    except Exception:
+        db.rollback()
+        raise
