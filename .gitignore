@@ -1,0 +1,12 @@
+.env
+.env.*
+!.env.example
+.venv/
+__pycache__/
+*.py[cod]
+*.db
+*.db-journal
+node_modules/
+frontend/dist/
+*:Zone.Identifier
+verification/screenshots/
