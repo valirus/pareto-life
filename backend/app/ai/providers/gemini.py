@@ -17,7 +17,7 @@ class GeminiProvider(Provider):
         model = (
             os.getenv("GEMINI_MODEL")
             or self.env_value("GEMINI_MODEL")
-            or "gemini-3.8-flash"
+            or "gemini-2.5-flash"
         )
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         payload = {
