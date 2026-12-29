@@ -433,3 +433,107 @@
   font-size: var(--text-xs);
   color: var(--color-ink-2);
 }
+
+/* === FIX ALINEACION TITULOS Y FILAS === */
+:root {
+  --act-cols: minmax(220px, 2.2fr) minmax(150px, 1.15fr) 142px minmax(155px, 1.1fr) minmax(165px, 1.2fr) 148px;
+}
+
+/* Barra superior en una sola fila limpia */
+.site-header__top {
+  display: flex !important;
+  flex-direction: row !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  flex-wrap: nowrap !important;
+  gap: 16px !important;
+  padding-top: 14px !important;
+}
+.session {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 12px !important;
+  margin-left: auto !important;
+}
+
+/* Cabecera de pagina alineada */
+.page-head {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: space-between !important;
+  gap: 24px !important;
+}
+.page-head > .btn,
+.page-head > a.btn {
+  flex: none;
+  white-space: nowrap;
+}
+
+/* Títulos de columnas y tarjetas con EXACTAMENTE el mismo grid y sangría */
+.simple-act-row {
+  display: grid !important;
+  grid-template-columns: var(--act-cols) !important;
+  gap: 12px !important;
+  align-items: end !important;
+  padding: 0 16px 8px 16px !important;
+  border: 1px solid transparent !important;
+  box-sizing: border-box !important;
+  width: 100% !important;
+}
+.simple-act-row > * {
+  text-align: left !important;
+  white-space: nowrap !important;
+  min-width: 0 !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  letter-spacing: 0.06em !important;
+  text-transform: uppercase !important;
+  color: var(--color-ink-2) !important;
+}
+
+.hours-input {
+  display: grid !important;
+  grid-template-columns: var(--act-cols) !important;
+  gap: 12px !important;
+  align-items: center !important;
+  padding: 12px 16px !important;
+  box-sizing: border-box !important;
+  width: 100% !important;
+}
+.hours-input > * {
+  min-width: 0 !important;
+}
+
+/* Celda de horas (input + h/sem) sin desbordar ni pegarse */
+.hours-input > :nth-child(3) {
+  display: flex !important;
+  align-items: center !important;
+  gap: 6px !important;
+}
+.hours-input > :nth-child(3) input {
+  width: 78px !important;
+  flex: 0 0 78px !important;
+  text-align: right;
+}
+
+/* Columna de botones Guardar + eliminar alineada a la derecha */
+.hours-input > :last-child {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: flex-end !important;
+  gap: 8px !important;
+}
+
+@media (max-width: 1060px) {
+  .simple-act-row {
+    display: none !important;
+  }
+  .hours-input {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
+  }
+  .hours-input > :first-child,
+  .hours-input > :last-child {
+    grid-column: 1 / -1 !important;
+  }
+}
