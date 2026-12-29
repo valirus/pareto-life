@@ -70,11 +70,22 @@ export interface ParetoSolution {
   energy_relaxed?: boolean;
 }
 
+export interface InfeasibleEpsDetail {
+  axis?: number;
+  deficit_utility?: number;
+  message?: string;
+}
+
+export interface InfeasibleEpsItem {
+  eps?: Record<string, number>;
+  details?: InfeasibleEpsDetail[];
+}
+
 export interface ParetoOut {
   solutions: ParetoSolution[];
   metrics: Record<string, unknown>;
   runtime_ms: number;
-  infeasible_eps: Record<string, unknown>[];
+  infeasible_eps: InfeasibleEpsItem[];
 }
 
 export interface DiffRow {
@@ -183,6 +194,10 @@ export interface SimulateResponse {
   diff_preview: DiffRow[];
   plan_b_summary: Record<string, unknown>;
   feasible: boolean;
+}
+
+export interface ProviderOut {
+  active: string;
 }
 
 export interface ApplyResponse {
