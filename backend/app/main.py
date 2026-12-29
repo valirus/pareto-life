@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from app.api import activities as activities_api
 from app.api import auth as auth_api
+from app.api import optimize as optimize_api
 from app.api import overhead as overhead_api
 from app.api import pillars as pillars_api
 from app.api import seed as seed_api
@@ -32,6 +33,7 @@ def create_app() -> FastAPI:
     app.include_router(activities_api.router)
     app.include_router(overhead_api.router)
     app.include_router(seed_api.router)
+    app.include_router(optimize_api.router)
 
     return app
 
