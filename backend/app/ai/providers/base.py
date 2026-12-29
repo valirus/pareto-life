@@ -7,7 +7,7 @@ import httpx
 
 from app.config import get_settings
 
-HTTP_TIMEOUT = httpx.Timeout(8.0, connect=3.0)
+HTTP_TIMEOUT = httpx.Timeout(25.0, connect=5.0)
 
 
 class ProviderError(RuntimeError):
@@ -34,7 +34,7 @@ def openai_compatible_complete(
     model: str,
     system: str,
     user: str,
-    max_tokens: int = 1024,
+    max_tokens: int = 2048,
 ) -> str:
     if not api_key:
         raise ProviderError("API key no configurada")
@@ -50,9 +50,12 @@ def openai_compatible_complete(
     }
     try:
         resp = httpx.post(url, headers=headers, json=payload, timeout=HTTP_TIMEOUT)
-        resp.raise_for_status()
+        if resp.status_code >= 400:
+            raise ProviderError(f"HTTP {resp.status_code}: {resp.text[:300]}")
         data = resp.json()
-    except Exception as exc:  # network/HTTP/parse errors -> caller falls back offline
+    except ProviderError:
+        raise
+    except Exception as exc:
         raise ProviderError(str(exc)) from exc
     try:
         content = data["choices"][0]["message"]["content"]

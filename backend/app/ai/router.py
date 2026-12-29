@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 from datetime import date, datetime, timedelta
 from typing import Any
@@ -11,6 +12,8 @@ from app.ai.providers import build_provider
 from app.ai.providers.offline import DEFAULT_TZ, build_offline_reply
 from app.ai.schema import ConstraintPatch
 from app.config import get_settings
+
+logger = logging.getLogger(__name__)
 
 PROVIDER_NAMES = ("gemini", "nvidia", "inferway", "groq", "offline")
 KEY_BY_PROVIDER = {
@@ -140,10 +143,10 @@ def run_chat(
             patch = parse_with_retry(raw, retry_call)
             reply = patch.notes.strip() if patch.notes else f"Propuesta lista: {patch.intent}."
             return reply, patch, active
-        except PatchParseError:
-            pass
-    except Exception:
-        pass
+        except PatchParseError as exc:
+            logger.warning("AI provider %s devolvió patch inválido: %s", active, exc)
+    except Exception as exc:
+        logger.warning("AI provider %s falló, cayendo a offline: %s", active, exc)
 
     reply, patch = build_offline_reply(
         message,
