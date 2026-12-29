@@ -1,4 +1,5 @@
 import time
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy import select
@@ -11,9 +12,10 @@ from app.models.overhead import OverheadBuffer
 from app.models.pillar import Pillar
 from app.models.user import User
 from app.optimizer.capacity import useful_capacity
+from app.optimizer.benchmark import run_benchmark
 from app.optimizer.pareto import pareto_frontier
 from app.optimizer.types import ActivitySpec
-from app.schemas.optimize import ParetoIn, ParetoOut
+from app.schemas.optimize import BenchmarkOut, ParetoIn, ParetoOut
 
 router = APIRouter(prefix="/api/optimize", tags=["optimize"])
 
@@ -70,6 +72,17 @@ def compute_pareto(
     return ParetoOut(**result)
 
 
-@router.get("/benchmark")
-def benchmark_stub(user: User = Depends(get_current_user)):
-    raise HTTPException(status_code=501, detail="Benchmark not implemented yet")
+@router.get("/benchmark", response_model=BenchmarkOut)
+def benchmark(
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> BenchmarkOut:
+    specs = load_user_specs(db, user.id)
+    if not specs:
+        raise HTTPException(status_code=422, detail="No active activities; create or seed data first")
+    cap = load_user_capacity(db, user.id)
+    result = run_benchmark(specs, cap.U)
+    return BenchmarkOut(
+        **result,
+        generated_at=datetime.now(timezone.utc).isoformat(),
+    )
