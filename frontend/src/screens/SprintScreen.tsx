@@ -4,52 +4,43 @@ import { Link, useSearchParams } from "react-router-dom";
 import { apiDownload, apiRequest, errorMessage } from "../api/client";
 import type { Deliverable, Sprint, SprintBlock } from "../api/types";
 import CrisisPanel from "../components/CrisisPanel";
-import { formatNumber } from "../lib/format";
 
-const WEEKDAYS = ["dom", "lun", "mar", "mié", "jue", "vie", "sáb"];
+const WEEKDAYS = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
 const MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
 
-const ENERGY_LABELS: Record<string, string> = {
-  high: "Alta",
-  medium: "Media",
-  low: "Baja",
-  rest: "Descanso",
-  urgent: "Urgente",
-  fixed: "Fijo",
-};
-
-function isUrgentBlock(block: SprintBlock): boolean {
-  return (
-    Boolean(block.is_urgent) ||
-    block.energy === "urgent" ||
-    block.kind === "urgent_event" ||
-    block.activity_id <= 0
-  );
-}
+const HOUR_HEIGHT = 44; // px por hora
 
 function formatMinutes(min: number): string {
-  const normalized = ((min % 1440) + 1440) % 1440;
-  const h = Math.floor(normalized / 60);
-  const m = Math.round(normalized % 60);
+  const mNorm = ((min % 1440) + 1440) % 1440;
+  const h = Math.floor(mNorm / 60);
+  const m = Math.round(mNorm % 60);
   return `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
 }
 
-function formatDayDate(startDate: string, offset: number): string {
-  const date = new Date(`${startDate}T12:00:00`);
-  if (Number.isNaN(date.getTime())) return `Día ${offset + 1}`;
-  date.setDate(date.getDate() + offset);
-  return `${WEEKDAYS[date.getDay()]} ${date.getDate()} ${MONTHS[date.getMonth()]}`;
+function getDayInfo(startDate: string, offset: number) {
+  const d = new Date(`${startDate}T12:00:00`);
+  if (Number.isNaN(d.getTime())) {
+    return { weekday: `D${offset + 1}`, dayNum: offset + 1, month: "", isToday: false };
+  }
+  d.setDate(d.getDate() + offset);
+  const now = new Date();
+  const isToday =
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate();
+  return {
+    weekday: WEEKDAYS[d.getDay()],
+    dayNum: d.getDate(),
+    month: MONTHS[d.getMonth()],
+    isToday,
+  };
 }
 
-function formatLongDate(startDate: string): string {
-  const date = new Date(`${startDate}T12:00:00`);
-  if (Number.isNaN(date.getTime())) return startDate;
-  return date.toLocaleDateString("es-ES", {
-    weekday: "long",
-    day: "numeric",
-    month: "long",
-    year: "numeric",
-  });
+function formatRange(startDate: string, fromOffset: number, toOffset: number): string {
+  const a = getDayInfo(startDate, fromOffset);
+  const b = getDayInfo(startDate, toOffset);
+  if (a.month === b.month) return `${a.dayNum}–${b.dayNum} ${a.month}`;
+  return `${a.dayNum} ${a.month} – ${b.dayNum} ${b.month}`;
 }
 
 function sprintLabel(sprint: Sprint): string {
@@ -59,68 +50,122 @@ function sprintLabel(sprint: Sprint): string {
   return sprint.blocks_json && sprint.blocks_json.length > 0 ? "Plan A" : "Borrador";
 }
 
-function WeekSchedule({
-  weekNumber,
+function isUrgentBlock(block: SprintBlock): boolean {
+  const maybe = block as SprintBlock & { is_urgent?: boolean };
+  return Boolean(maybe.is_urgent) || block.activity_id <= 0 || block.energy === "urgent";
+}
+
+function blockTone(block: SprintBlock): string {
+  if (isUrgentBlock(block)) return "gcal-event--urgent";
+  const lower = block.name.toLowerCase();
+  if (lower.includes("dormir") || block.energy === "rest") return "gcal-event--rest";
+  if (lower.includes("comer")) return "gcal-event--meal";
+  if (block.energy === "high") return "gcal-event--high";
+  if (block.energy === "low") return "gcal-event--low";
+  return "gcal-event--medium";
+}
+
+function HorizontalWeekCalendar({
   startDate,
   blocksByDay,
   dayOffset,
+  onSelectBlock,
 }: {
-  weekNumber: number;
   startDate: string;
   blocksByDay: SprintBlock[][];
   dayOffset: number;
+  onSelectBlock: (block: SprintBlock) => void;
 }) {
+  const days = Array.from({ length: 7 }, (_, i) => dayOffset + i);
+
+  // Rango vertical dinámico: empieza a las 06:00 (o antes si hay un bloque temprano) hasta 24:00
+  const startHour = useMemo(() => {
+    let minH = 6;
+    for (const d of days) {
+      for (const b of blocksByDay[d] ?? []) {
+        const tod = b.start_min - b.day * 1440;
+        if (tod >= 0 && tod < minH * 60) {
+          minH = Math.max(0, Math.floor(tod / 60));
+        }
+      }
+    }
+    return minH;
+  }, [blocksByDay, days]);
+
+  const endHour = 24;
+  const totalHours = endHour - startHour;
+  const hours = Array.from({ length: totalHours }, (_, i) => startHour + i);
+  const gridHeight = totalHours * HOUR_HEIGHT;
+
   return (
-    <section className="week-column" aria-labelledby={`week-${weekNumber}-title`}>
-      <div className="week-column__head">
-        <h3 id={`week-${weekNumber}-title`}>Semana {weekNumber}</h3>
-        <span className="mono muted">
-          {formatDayDate(startDate, dayOffset)} — {formatDayDate(startDate, dayOffset + 6)}
-        </span>
-      </div>
-      <ol className="day-list">
-        {Array.from({ length: 7 }, (_, i) => dayOffset + i).map((day) => {
-          const blocks = blocksByDay[day] ?? [];
-          return (
-            <li key={day} className="day-card">
-              <div className="day-card__head">
-                <span className="day-card__num mono">DÍA {day + 1}</span>
-                <span className="day-card__date">{formatDayDate(startDate, day)}</span>
+    <div className="gcal-wrap">
+      <div className="gcal">
+        <div className="gcal-header">
+          <div className="gcal-corner" />
+          {days.map((day) => {
+            const info = getDayInfo(startDate, day);
+            return (
+              <div key={day} className={`gcal-day-head${info.isToday ? " is-today" : ""}`}>
+                <span className="gcal-day-head__wk">{info.weekday}</span>
+                <span className="gcal-day-head__num">{info.dayNum}</span>
               </div>
-              {blocks.length === 0 ? (
-                <p className="day-empty">Sin bloques · día libre</p>
-              ) : (
-                <ul className="block-list">
-                  {blocks.map((block, idx) => {
-                    const dayDelta =
-                      Math.floor(block.end_min / 1440) - Math.floor(block.start_min / 1440);
-                    const urgent = isUrgentBlock(block);
-                    const tagKey = urgent ? "urgent" : block.energy || "medium";
-                    return (
-                      <li
-                        key={`${block.activity_id}-${block.start_min}-${block.end_min}-${idx}`}
-                        className={`block-row${urgent ? " block-row--urgent" : ""}`}
-                      >
-                        <span className="block-time mono">
-                          {formatMinutes(block.start_min)}–{formatMinutes(block.end_min)}
-                          {dayDelta > 0 ? ` +${dayDelta}d` : ""}
-                        </span>
-                        <span className="block-body">
-                          <span className="block-name">{block.name}</span>
-                          <span className={`energy-tag energy-tag--${tagKey}`}>
-                            {ENERGY_LABELS[tagKey] || tagKey}
-                          </span>
-                        </span>
-                      </li>
-                    );
-                  })}
-                </ul>
-              )}
-            </li>
-          );
-        })}
-      </ol>
-    </section>
+            );
+          })}
+        </div>
+
+        <div className="gcal-body" style={{ height: gridHeight }}>
+          <div className="gcal-times">
+            {hours.map((h) => (
+              <div key={h} className="gcal-time-slot" style={{ height: HOUR_HEIGHT }}>
+                <span>{String(h).padStart(2, "0")}:00</span>
+              </div>
+            ))}
+          </div>
+
+          {days.map((day) => {
+            const blocks = blocksByDay[day] ?? [];
+            return (
+              <div key={day} className="gcal-day-col">
+                {hours.map((h) => (
+                  <div key={h} className="gcal-hour-line" style={{ height: HOUR_HEIGHT }} />
+                ))}
+
+                {blocks.map((block, idx) => {
+                  const rawStartTod = block.start_min - block.day * 1440;
+                  const rawEndTod = block.end_min - block.day * 1440;
+                  const clampedStart = Math.max(startHour * 60, rawStartTod);
+                  const clampedEnd = Math.min(endHour * 60, rawEndTod);
+                  const visibleDur = Math.max(20, clampedEnd - clampedStart);
+
+                  const topPx = ((clampedStart - startHour * 60) / 60) * HOUR_HEIGHT;
+                  const heightPx = Math.max(22, (visibleDur / 60) * HOUR_HEIGHT - 2);
+                  const crossesMidnight = rawEndTod > 1440;
+                  const timeLabel = `${formatMinutes(block.start_min)}–${formatMinutes(block.end_min)}${crossesMidnight ? " (+1d)" : ""}`;
+                  const compact = heightPx < 36;
+
+                  return (
+                    <button
+                      key={`${block.activity_id}-${block.start_min}-${idx}`}
+                      type="button"
+                      className={`gcal-event ${blockTone(block)}${compact ? " gcal-event--compact" : ""}`}
+                      style={{ top: `${topPx}px`, height: `${heightPx}px` }}
+                      title={`${block.name} · ${timeLabel}`}
+                      onClick={() => onSelectBlock(block)}
+                    >
+                      <span className="gcal-event__title">
+                        {isUrgentBlock(block) ? "● " : ""}
+                        {block.name}
+                      </span>
+                      {!compact && <span className="gcal-event__time">{timeLabel}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
   );
 }
 
@@ -137,30 +182,16 @@ function DeliverableRow({
 }) {
   const [value, setValue] = useState(String(item.done_min));
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
 
   useEffect(() => {
     setValue(String(item.done_min));
-    setSaved(false);
-  }, [item.done_min, item.activity, index]);
+  }, [item.done_min]);
 
-  const dirty = value !== String(item.done_min);
   const pct = item.quota_min > 0 ? Math.min(100, (item.done_min / item.quota_min) * 100) : 0;
-  const complete = item.quota_min > 0 && item.done_min >= item.quota_min;
 
   const save = async () => {
-    setError(null);
-    setSaved(false);
-    if (!/^\d+$/.test(value.trim())) {
-      setError("Ingresa un entero no negativo.");
-      return;
-    }
-    const done = Number(value.trim());
-    if (!Number.isSafeInteger(done) || done > 10080) {
-      setError("El avance debe estar entre 0 y 10,080 minutos.");
-      return;
-    }
+    const done = Number(value);
+    if (!Number.isInteger(done) || done < 0) return;
     setBusy(true);
     try {
       const updated = await apiRequest<Deliverable>(
@@ -168,9 +199,6 @@ function DeliverableRow({
         { method: "POST", body: { done_min: done } },
       );
       onUpdated(index, { ...item, ...updated });
-      setSaved(true);
-    } catch (err) {
-      setError(errorMessage(err));
     } finally {
       setBusy(false);
     }
@@ -179,294 +207,34 @@ function DeliverableRow({
   return (
     <li className="deliverable-row">
       <div className="deliverable-row__head">
-        <div className="deliverable-row__title">
-          <strong>{item.activity}</strong>
-          <span className="deliverable-row__meta mono">
-            {item.week ? `Semana ${item.week} · ` : ""}
-            meta {formatNumber(item.quota_min)} min
-          </span>
-        </div>
-        <span className={`badge ${complete ? "badge--ok" : "badge--neutral"}`}>
-          {formatNumber(item.done_min)} / {formatNumber(item.quota_min)} min
+        <strong>{item.activity}</strong>
+        <span className="muted">
+          {Math.round((item.done_min / 60) * 10) / 10} / {Math.round((item.quota_min / 60) * 10) / 10} h
         </span>
       </div>
-      <div
-        className="progress-track"
-        role="progressbar"
-        aria-label={`Avance de ${item.activity}`}
-        aria-valuemin={0}
-        aria-valuemax={item.quota_min}
-        aria-valuenow={Math.min(item.done_min, item.quota_min)}
-      >
+      <div className="progress-track">
         <div className="progress-fill" style={{ width: `${pct}%` }} />
       </div>
       <div className="deliverable-row__controls">
-        <label className="sr-only" htmlFor={`deliv-${sprintId}-${index}`}>
-          Minutos completados de {item.activity}
-        </label>
         <input
-          id={`deliv-${sprintId}-${index}`}
           type="number"
           min={0}
           max={10080}
-          step={5}
+          step={15}
           value={value}
-          onChange={(e) => {
-            setValue(e.target.value);
-            setSaved(false);
-          }}
+          onChange={(e) => setValue(e.target.value)}
+          aria-label={`Minutos completados de ${item.activity}`}
         />
         <button
           type="button"
           className="btn btn--sm"
-          disabled={busy || !dirty}
+          disabled={busy || value === String(item.done_min)}
           onClick={() => void save()}
         >
-          {busy ? "Guardando…" : "Guardar avance"}
+          {busy ? "…" : "Guardar (min)"}
         </button>
-        {saved && !dirty && (
-          <span className="deliverable-row__saved" role="status">
-            Guardado
-          </span>
-        )}
       </div>
-      {error && (
-        <p className="field-error" role="alert">
-          {error}
-        </p>
-      )}
     </li>
-  );
-}
-
-function SprintView({
-  active,
-  sprints,
-  onSelectSprint,
-  onDeliverableUpdated,
-  onPlanBCreated,
-}: {
-  active: Sprint;
-  sprints: Sprint[];
-  onSelectSprint: (id: number) => void;
-  onDeliverableUpdated: (sprintId: number, index: number, updated: Deliverable) => void;
-  onPlanBCreated: (planB: Sprint) => void;
-}) {
-  const [exporting, setExporting] = useState<string | null>(null);
-  const [exportError, setExportError] = useState<string | null>(null);
-
-  const blocksByDay = useMemo(() => {
-    const days: SprintBlock[][] = Array.from({ length: 14 }, () => []);
-    for (const block of active.blocks_json ?? []) {
-      const day = Number.isInteger(block.day) ? block.day : Math.floor(block.start_min / 1440);
-      if (day >= 0 && day < 14) days[day].push(block);
-    }
-    for (const day of days) {
-      day.sort((a, b) => a.start_min - b.start_min || a.end_min - b.end_min);
-    }
-    return days;
-  }, [active]);
-
-  const choice = active.pareto_choice_json as { energy_relaxed?: unknown } | null;
-  const energyRelaxed = Boolean(choice?.energy_relaxed);
-  const hasPlan = Boolean(active.blocks_json && active.blocks_json.length > 0);
-  const deliverables = active.deliverables_json ?? [];
-  const parentSprint = active.parent_sprint_id
-    ? sprints.find((s) => s.id === active.parent_sprint_id) ?? null
-    : null;
-
-  const download = async (fmt: "ics" | "csv" | "json") => {
-    setExportError(null);
-    setExporting(fmt);
-    try {
-      const blob = await apiDownload(`/api/sprints/${active.id}/export.${fmt}`);
-      const url = URL.createObjectURL(blob);
-      const anchor = document.createElement("a");
-      anchor.href = url;
-      anchor.download = `pareto-life-sprint-${active.id}.${fmt}`;
-      document.body.appendChild(anchor);
-      anchor.click();
-      anchor.remove();
-      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
-    } catch (err) {
-      setExportError(errorMessage(err));
-    } finally {
-      setExporting(null);
-    }
-  };
-
-  return (
-    <>
-      <div className="sprint-toolbar">
-        <div className="field field--inline">
-          <label htmlFor="sprint-select">Sprint</label>
-          <select
-            id="sprint-select"
-            value={active.id}
-            onChange={(e) => onSelectSprint(Number(e.target.value))}
-          >
-            {sprints.map((s) => (
-              <option key={s.id} value={s.id}>
-                #{s.id} · {sprintLabel(s)} · {s.start_date}
-              </option>
-            ))}
-          </select>
-        </div>
-        <div className="export-actions" role="group" aria-label="Exportar sprint">
-          <button
-            type="button"
-            className="btn btn--sm"
-            disabled={!hasPlan || exporting !== null}
-            onClick={() => void download("ics")}
-          >
-            {exporting === "ics" ? "Generando…" : "Descargar .ics"}
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm"
-            disabled={!hasPlan || exporting !== null}
-            onClick={() => void download("csv")}
-          >
-            {exporting === "csv" ? "Generando…" : "Descargar .csv"}
-          </button>
-          <button
-            type="button"
-            className="btn btn--sm"
-            disabled={!hasPlan || exporting !== null}
-            onClick={() => void download("json")}
-          >
-            {exporting === "json" ? "Generando…" : "Descargar .json"}
-          </button>
-        </div>
-      </div>
-      {exportError && (
-        <div className="notice notice--error" role="alert">
-          {exportError}
-        </div>
-      )}
-
-      <dl className="stat-strip">
-        <div>
-          <dt>Inicio</dt>
-          <dd>{formatLongDate(active.start_date)}</dd>
-        </div>
-        <div>
-          <dt>Zona horaria</dt>
-          <dd className="mono">{active.timezone}</dd>
-        </div>
-        <div>
-          <dt>Plan</dt>
-          <dd>
-            <span className="badge badge--accent">{sprintLabel(active)}</span>
-          </dd>
-        </div>
-        <div>
-          <dt>Bloques</dt>
-          <dd className="num">{active.blocks_json?.length ?? 0}</dd>
-        </div>
-      </dl>
-
-      <div className="sprint-lineage">
-        <span className="label">Linaje</span>
-        {parentSprint ? (
-          <button
-            type="button"
-            className="link-button"
-            onClick={() => onSelectSprint(parentSprint.id)}
-          >
-            Plan origen: #{parentSprint.id} · {sprintLabel(parentSprint)}
-          </button>
-        ) : active.parent_sprint_id ? (
-          <span className="muted">Plan origen: #{active.parent_sprint_id}</span>
-        ) : (
-          <span className="muted">Plan original sin sprint padre</span>
-        )}
-        {active.status !== "active" && <span className="badge badge--neutral">{active.status}</span>}
-      </div>
-
-      {energyRelaxed && (
-        <div className="notice notice--warn" role="status" style={{ marginBottom: "var(--space-4)" }}>
-          <strong>Energía relajada:</strong> el calendario se generó relajando las preferencias de
-          energía (restricción dura de energía no alcanzable). Revisa los bloques antes de
-          comprometerte.
-        </div>
-      )}
-
-      {!hasPlan ? (
-        <div className="empty">
-          <h3>Este sprint aún no tiene calendario</h3>
-          <p className="muted">
-            Es un borrador creado desde el asistente o sin punto elegido. Ve a la frontera y elige
-            un punto para generar los 14 días.
-          </p>
-          <Link to="/pareto" className="btn btn--primary" style={{ marginTop: "var(--space-4)" }}>
-            Ir a la frontera
-          </Link>
-        </div>
-      ) : (
-        <>
-          <section className="section" aria-labelledby="calendario-title">
-            <div className="section__head">
-              <h2 id="calendario-title">Calendario de 14 días</h2>
-              <span className="index">01 / 03</span>
-            </div>
-            <div className="weeks-grid">
-              <WeekSchedule
-                weekNumber={1}
-                startDate={active.start_date}
-                blocksByDay={blocksByDay}
-                dayOffset={0}
-              />
-              <WeekSchedule
-                weekNumber={2}
-                startDate={active.start_date}
-                blocksByDay={blocksByDay}
-                dayOffset={7}
-              />
-            </div>
-          </section>
-
-          <section className="section" aria-labelledby="entregables-title">
-            <div className="section__head">
-              <h2 id="entregables-title">Entregables</h2>
-              <span className="index">02 / 03</span>
-            </div>
-            {deliverables.length === 0 ? (
-              <p className="muted">Este plan no tiene entregables de seguimiento.</p>
-            ) : (
-              <ul className="deliverable-list">
-                {deliverables.map((item, index) => (
-                  <DeliverableRow
-                    key={`${item.activity_id ?? item.activity}-${index}`}
-                    sprintId={active.id}
-                    index={index}
-                    item={item}
-                    onUpdated={(idx, updated) => onDeliverableUpdated(active.id, idx, updated)}
-                  />
-                ))}
-              </ul>
-            )}
-          </section>
-
-          <section className="section" aria-labelledby="crisis-sprint-title">
-            <div className="section__head">
-              <h2 id="crisis-sprint-title">Crisis → Plan B</h2>
-              <span className="index">03 / 03</span>
-            </div>
-            <p className="lede section-lede">
-              Pierde capacidad o bloquea una ventana y genera un Plan B enlazado a este plan, con el
-              diff exacto de sacrificios.
-            </p>
-            <CrisisPanel
-              key={active.id}
-              sprint={active}
-              onCreated={onPlanBCreated}
-              onOpenSprint={onSelectSprint}
-            />
-          </section>
-        </>
-      )}
-    </>
   );
 }
 
@@ -475,6 +243,10 @@ export default function SprintScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [params, setParams] = useSearchParams();
+  const [weekTab, setWeekTab] = useState<0 | 1>(0);
+  const [exporting, setExporting] = useState(false);
+  const [selectedBlock, setSelectedBlock] = useState<SprintBlock | null>(null);
+  const [showCrisis, setShowCrisis] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -503,84 +275,209 @@ export default function SprintScreen() {
     return sprints.find((s) => s.blocks_json && s.blocks_json.length > 0) ?? sprints[0];
   }, [sprints, queryId]);
 
+  const blocksByDay = useMemo(() => {
+    const days: SprintBlock[][] = Array.from({ length: 14 }, () => []);
+    for (const block of active?.blocks_json ?? []) {
+      if (block.day >= 0 && block.day < 14) days[block.day].push(block);
+    }
+    for (const day of days) {
+      day.sort((a, b) => a.start_min - b.start_min);
+    }
+    return days;
+  }, [active]);
+
   const selectSprint = (id: number) => {
+    setSelectedBlock(null);
     setParams({ sprint: String(id) }, { replace: true });
+  };
+
+  const exportIcs = async () => {
+    if (!active) return;
+    setExporting(true);
+    try {
+      const blob = await apiDownload(`/api/sprints/${active.id}/export.ics`);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `calendario-sprint-${active.id}.ics`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } finally {
+      setExporting(false);
+    }
   };
 
   const handleDeliverableUpdated = (sprintId: number, index: number, updated: Deliverable) => {
     setSprints((prev) =>
-      prev.map((sprint) => {
-        if (sprint.id !== sprintId) return sprint;
-        const list = [...(sprint.deliverables_json ?? [])];
+      prev.map((s) => {
+        if (s.id !== sprintId) return s;
+        const list = [...(s.deliverables_json ?? [])];
         list[index] = updated;
-        return { ...sprint, deliverables_json: list };
+        return { ...s, deliverables_json: list };
       }),
     );
   };
 
   const handlePlanBCreated = (planB: Sprint) => {
     setSprints((prev) => [planB, ...prev.filter((s) => s.id !== planB.id)]);
+    setShowCrisis(false);
+    selectSprint(planB.id);
   };
 
-  return (
-    <main className="page-shell">
-      <div className="page-head">
-        <div>
-          <div className="page-head__eyebrow">03 — Sprint de 2 semanas</div>
-          <h1>Dos semanas, minuto a minuto</h1>
-          <p className="lede">
-            Semana 1 y Semana 2 con bloques fechados, checklist de entregables con avance acumulado y
-            exportación a calendario (.ics), hoja de cálculo (.csv) o JSON.
-          </p>
-        </div>
-        <Link to="/pareto" className="btn btn--ghost">
-          Explorar frontera
-        </Link>
-      </div>
+  const hasPlan = Boolean(active?.blocks_json && active.blocks_json.length > 0);
+  const deliverables = active?.deliverables_json ?? [];
+  const parentSprint = active?.parent_sprint_id
+    ? sprints.find((s) => s.id === active.parent_sprint_id) ?? null
+    : null;
 
+  return (
+    <main className="page-shell page-shell--wide">
       {loading && (
-        <div aria-busy="true" style={{ marginTop: "var(--space-6)" }}>
-          <div className="skeleton" style={{ height: 72, marginBottom: 16 }} />
-          <div className="skeleton" style={{ height: 320 }} />
-          <p className="muted" style={{ marginTop: 16 }}>
-            Cargando sprints…
-          </p>
-        </div>
+        <div className="skeleton" style={{ height: 480 }} />
       )}
 
       {!loading && error && (
-        <div style={{ marginTop: "var(--space-6)" }}>
-          <div className="notice notice--error" role="alert">
-            No se pudieron cargar tus sprints: {error}
-          </div>
-          <button type="button" className="btn" style={{ marginTop: 16 }} onClick={() => void load()}>
-            Reintentar
-          </button>
-        </div>
+        <div className="notice notice--error">{error}</div>
       )}
 
-      {!loading && !error && !active && (
-        <div className="empty" style={{ marginTop: "var(--space-8)" }}>
-          <h3>Todavía no tienes un sprint</h3>
-          <p className="muted">
-            Explora la frontera de Pareto, elige un punto y crea tu primer sprint de 14 días.
-          </p>
-          <Link to="/pareto" className="btn btn--primary" style={{ marginTop: "var(--space-4)" }}>
-            Ir a la frontera
+      {!loading && !error && (!active || !hasPlan) && (
+        <div className="empty">
+          <h3>Todavía no tienes un calendario generado</h3>
+          <p className="muted">Elige un plan para armar tus próximas 2 semanas.</p>
+          <Link to="/pareto" className="btn btn--primary" style={{ marginTop: 12 }}>
+            Elegir plan →
           </Link>
         </div>
       )}
 
-      {!loading && !error && active && (
-        <div style={{ marginTop: "var(--space-6)" }}>
-          <SprintView
-            active={active}
-            sprints={sprints}
-            onSelectSprint={selectSprint}
-            onDeliverableUpdated={handleDeliverableUpdated}
-            onPlanBCreated={handlePlanBCreated}
+      {!loading && !error && active && hasPlan && (
+        <>
+          <div className="gcal-toolbar">
+            <div className="gcal-toolbar__left">
+              <div className="week-switcher" role="tablist" aria-label="Semana">
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={weekTab === 0}
+                  className={weekTab === 0 ? "active" : ""}
+                  onClick={() => setWeekTab(0)}
+                >
+                  Semana 1 ({formatRange(active.start_date, 0, 6)})
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={weekTab === 1}
+                  className={weekTab === 1 ? "active" : ""}
+                  onClick={() => setWeekTab(1)}
+                >
+                  Semana 2 ({formatRange(active.start_date, 7, 13)})
+                </button>
+              </div>
+
+              {sprints.length > 1 && (
+                <select
+                  aria-label="Seleccionar plan"
+                  value={active.id}
+                  onChange={(e) => selectSprint(Number(e.target.value))}
+                  className="gcal-sprint-select"
+                >
+                  {sprints.map((s) => (
+                    <option key={s.id} value={s.id}>
+                      #{s.id} · {sprintLabel(s)} ({s.start_date})
+                    </option>
+                  ))}
+                </select>
+              )}
+
+              {parentSprint && (
+                <button
+                  type="button"
+                  className="link-button"
+                  onClick={() => selectSprint(parentSprint.id)}
+                >
+                  ← Ver {sprintLabel(parentSprint)} (#{parentSprint.id})
+                </button>
+              )}
+            </div>
+
+            <div className="gcal-toolbar__right">
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={() => setShowCrisis((v) => !v)}
+              >
+                {showCrisis ? "Cerrar imprevisto" : "+ Imprevisto"}
+              </button>
+              <button
+                type="button"
+                className="btn btn--primary btn--sm"
+                disabled={exporting}
+                onClick={() => void exportIcs()}
+              >
+                {exporting ? "Exportando…" : "Exportar .ics"}
+              </button>
+            </div>
+          </div>
+
+          {selectedBlock && (
+            <div className="gcal-detail-bar" role="status">
+              <div>
+                <strong>{selectedBlock.name}</strong> ·{" "}
+                {getDayInfo(active.start_date, selectedBlock.day).weekday}{" "}
+                {getDayInfo(active.start_date, selectedBlock.day).dayNum}{" "}
+                {getDayInfo(active.start_date, selectedBlock.day).month} ·{" "}
+                {formatMinutes(selectedBlock.start_min)}–{formatMinutes(selectedBlock.end_min)} (
+                {Math.round(((selectedBlock.end_min - selectedBlock.start_min) / 60) * 10) / 10} h)
+              </div>
+              <button
+                type="button"
+                className="btn btn--ghost btn--sm"
+                onClick={() => setSelectedBlock(null)}
+              >
+                ×
+              </button>
+            </div>
+          )}
+
+          <HorizontalWeekCalendar
+            startDate={active.start_date}
+            blocksByDay={blocksByDay}
+            dayOffset={weekTab === 0 ? 0 : 7}
+            onSelectBlock={setSelectedBlock}
           />
-        </div>
+
+          {showCrisis && (
+            <section className="section">
+              <h2 style={{ marginBottom: 12 }}>Reportar imprevisto → Plan B</h2>
+              <CrisisPanel
+                key={active.id}
+                sprint={active}
+                onCreated={handlePlanBCreated}
+                onOpenSprint={selectSprint}
+              />
+            </section>
+          )}
+
+          {deliverables.length > 0 && (
+            <section className="section">
+              <h2 style={{ marginBottom: 12 }}>Avance de entregables</h2>
+              <ul className="deliverable-list">
+                {deliverables.map((item, idx) => (
+                  <DeliverableRow
+                    key={`${item.activity_id ?? item.activity}-${idx}`}
+                    sprintId={active.id}
+                    index={idx}
+                    item={item}
+                    onUpdated={(i, upd) => handleDeliverableUpdated(active.id, i, upd)}
+                  />
+                ))}
+              </ul>
+            </section>
+          )}
+        </>
       )}
     </main>
   );
