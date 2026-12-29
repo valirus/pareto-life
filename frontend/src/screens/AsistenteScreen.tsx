@@ -6,13 +6,11 @@ import type {
   ApplyResponse,
   ChatResponse,
   ConstraintPatch,
-  ProviderOut,
   SimulateResponse,
   Sprint,
 } from "../api/types";
 import DiffTable from "../components/DiffTable";
 import PatchViewer from "../components/PatchViewer";
-import { formatNumber } from "../lib/format";
 
 interface ChatItem {
   id: number;
@@ -20,7 +18,6 @@ interface ChatItem {
   content: string;
   patch?: ConstraintPatch | null;
   patchId?: number | null;
-  provider?: string;
   simulation?: SimulateResponse | null;
   appliedSprintId?: number | null;
   error?: string | null;
@@ -28,22 +25,18 @@ interface ChatItem {
   busy?: "simulate" | "apply" | null;
 }
 
-const QUICK_PROMPTS = [
-  "Necesito más descanso",
-  "Menos Ocio",
-  "Olvidé un trámite mañana de 10 a 12",
+const SUGGESTIONS = [
+  "Necesito más descanso esta semana",
+  "Reduce Ocio a la mitad",
+  "Tengo un trámite mañana de 10 a 12",
   "Tengo reunión el miércoles de 15:00 a 17:00",
 ];
 
-function patchOpLabel(item: ChatItem): string {
-  return item.patch ? item.patch.intent : "Propuesta";
-}
-
 function sprintOptionLabel(s: Sprint): string {
-  if (s.label === "B") return "Plan B";
-  if (s.label === "IA") return "Plan IA";
+  if (s.label === "B") return "Plan ajustado";
+  if (s.label === "IA") return "Ajustado con asistente";
   if (s.label) return s.label;
-  return s.blocks_json && s.blocks_json.length > 0 ? "Plan A" : "Borrador";
+  return s.blocks_json && s.blocks_json.length > 0 ? "Plan actual" : "Borrador";
 }
 
 function extractWarnings(raw: unknown): string[] {
@@ -61,7 +54,6 @@ function extractWarnings(raw: unknown): string[] {
 }
 
 export default function AsistenteScreen() {
-  const [providers, setProviders] = useState<ProviderOut | null>(null);
   const [sprints, setSprints] = useState<Sprint[]>([]);
   const [sprintId, setSprintId] = useState<string>("");
   const [messages, setMessages] = useState<ChatItem[]>([]);
@@ -75,12 +67,8 @@ export default function AsistenteScreen() {
     let cancelled = false;
     const init = async () => {
       try {
-        const [providerOut, sprintList] = await Promise.all([
-          apiRequest<ProviderOut>("/api/ai/providers"),
-          apiRequest<Sprint[]>("/api/sprints"),
-        ]);
+        const sprintList = await apiRequest<Sprint[]>("/api/sprints");
         if (cancelled) return;
-        setProviders(providerOut);
         setSprints(sprintList);
         const withPlan = sprintList.find((s) => s.blocks_json && s.blocks_json.length > 0);
         if (withPlan) setSprintId(String(withPlan.id));
@@ -122,7 +110,6 @@ export default function AsistenteScreen() {
           content: response.reply,
           patch: response.patch,
           patchId: response.patch_id,
-          provider: response.provider,
           simulation: null,
           appliedSprintId: null,
           error: null,
@@ -177,7 +164,7 @@ export default function AsistenteScreen() {
         const list = await apiRequest<Sprint[]>("/api/sprints");
         setSprints(list);
       } catch {
-        /* el resultado aplicado ya está confirmado */
+        /* cambio ya guardado */
       }
       setSprintId(String(out.sprint_id));
     } catch (err) {
@@ -196,17 +183,14 @@ export default function AsistenteScreen() {
     const summary = sim.plan_b_summary;
     const summaryError = typeof summary.error === "string" ? summary.error : null;
     const energyRelaxed = Boolean(summary.energy_relaxed);
-    const nBlocks = typeof summary.n_blocks === "number" ? summary.n_blocks : null;
-    const capacityMin = typeof summary.capacity_min === "number" ? summary.capacity_min : null;
-    const loss = typeof summary.utility_loss_total === "number" ? summary.utility_loss_total : null;
     const warnings = extractWarnings(summary.warnings);
 
     return (
-      <div className="simulation-box" aria-label="Resultado de la simulación">
+      <div className="simulation-box" aria-label="Vista previa de cambios">
         <div className="simulation-box__head">
-          <span className="label">Simulación Plan B</span>
+          <span className="label">Vista previa</span>
           <span className={`badge ${sim.feasible ? "badge--ok" : "badge--danger"}`}>
-            {sim.feasible ? "Factible" : "No factible"}
+            {sim.feasible ? "Cabe en tu semana" : "No cabe sin ajustes"}
           </span>
         </div>
         {summaryError && (
@@ -214,39 +198,14 @@ export default function AsistenteScreen() {
             {summaryError}
           </div>
         )}
-        <dl className="stat-strip stat-strip--compact">
-          {capacityMin !== null && (
-            <div>
-              <dt>Capacidad</dt>
-              <dd className="num">{formatNumber(capacityMin)} min/sem</dd>
-            </div>
-          )}
-          {loss !== null && (
-            <div>
-              <dt>Pérdida utilidad</dt>
-              <dd className="num">{formatNumber(loss, 1)}</dd>
-            </div>
-          )}
-          {nBlocks !== null && (
-            <div>
-              <dt>Bloques</dt>
-              <dd className="num">{nBlocks}</dd>
-            </div>
-          )}
-          <div>
-            <dt>Energía</dt>
-            <dd>{energyRelaxed ? "Relajada" : "Respetada"}</dd>
-          </div>
-        </dl>
         {energyRelaxed && (
           <div className="notice notice--warn" role="status">
-            El Plan B relaja las preferencias de energía para poder caber en el calendario.
+            Algunas actividades se movieron a otro momento del día para hacer espacio.
           </div>
         )}
         {warnings.length > 0 && (
           <div className="notice notice--warn" role="status">
-            <strong>Avisos:</strong>
-            <ul className="warning-list">
+            <ul className="warning-list" style={{ marginTop: 0 }}>
               {warnings.map((w, idx) => (
                 <li key={idx}>{w}</li>
               ))}
@@ -255,8 +214,9 @@ export default function AsistenteScreen() {
         )}
         <DiffTable
           rows={sim.diff_preview}
-          caption="Diff previsto: Plan A vs Plan B"
-          emptyLabel="Sin cambios de asignación entre planes."
+          planALabel="Actual"
+          planBLabel="Nuevo"
+          emptyLabel="Tus horas semanales se mantienen iguales."
         />
       </div>
     );
@@ -266,12 +226,6 @@ export default function AsistenteScreen() {
     <div key={item.id} className="msg msg--assistant">
       <div className="msg__meta">
         <span className="msg__author">Asistente</span>
-        {item.provider && (
-          <span className={`badge ${item.provider === "offline" ? "badge--neutral" : "badge--ok"}`}>
-            {item.provider === "offline" ? "offline" : item.provider}
-          </span>
-        )}
-        {item.patch && <span className="msg__intent">{patchOpLabel(item)}</span>}
       </div>
       <p className="msg__content">{item.content}</p>
       {item.error && (
@@ -285,9 +239,9 @@ export default function AsistenteScreen() {
           {renderSimulation(item)}
           {item.appliedSprintId ? (
             <div className="notice notice--ok" role="status">
-              Cambios aplicados.{" "}
+              Horario actualizado.{" "}
               <Link to={`/sprint?sprint=${item.appliedSprintId}`}>
-                Ver plan actualizado (sprint #{item.appliedSprintId}) →
+                Ver mi calendario →
               </Link>
             </div>
           ) : (
@@ -299,7 +253,7 @@ export default function AsistenteScreen() {
                   disabled={item.busy !== null && item.busy !== undefined}
                   onClick={() => void simulate(item)}
                 >
-                  {item.busy === "simulate" ? "Simulando…" : "Simular Plan B"}
+                  {item.busy === "simulate" ? "Calculando vista previa…" : "Ver vista previa"}
                 </button>
                 <button
                   type="button"
@@ -312,19 +266,18 @@ export default function AsistenteScreen() {
                   }
                   onClick={() => updateMessage(item.id, (m) => ({ ...m, confirming: true }))}
                 >
-                  Aplicar cambio
+                  Aplicar cambios
                 </button>
               </div>
               {item.simulation && !item.simulation.feasible && (
                 <p className="muted" style={{ fontSize: "var(--text-sm)" }}>
-                  No puedes aplicar este patch mientras la simulación no sea factible.
+                  Este ajuste excede tu tiempo disponible. Prueba pidiendo menos horas o quitando otra actividad.
                 </p>
               )}
               {item.confirming && (
-                <div className="confirm-box" role="group" aria-label="Confirmar aplicación del patch">
+                <div className="confirm-box" role="group" aria-label="Confirmar cambios">
                   <p>
-                    <strong>¿Confirmas aplicar este cambio?</strong> Se modificarán tus restricciones
-                    guardadas y se generará un plan nuevo. Esta acción no se puede deshacer.
+                    <strong>¿Aplicar estos cambios?</strong> Se actualizarán tus actividades y se creará un nuevo horario.
                   </p>
                   <div className="patch-actions">
                     <button
@@ -333,7 +286,7 @@ export default function AsistenteScreen() {
                       disabled={item.busy === "apply"}
                       onClick={() => void applyPatch(item)}
                     >
-                      {item.busy === "apply" ? "Aplicando y recalculando…" : "Confirmar y aplicar"}
+                      {item.busy === "apply" ? "Aplicando…" : "Confirmar"}
                     </button>
                     <button
                       type="button"
@@ -357,25 +310,27 @@ export default function AsistenteScreen() {
     <main className="page-shell">
       <div className="page-head">
         <div>
-          <div className="page-head__eyebrow">04 — Asistente IA</div>
-          <h1>Re-planifica conversando</h1>
+          <h1>Asistente</h1>
           <p className="lede">
-            Describe un imprevisto o un cambio de prioridades. El asistente propone un patch de
-            restricciones validado; el servidor simula el Plan B y solo aplica si confirmas.
+            Cuéntame qué cambió en tu semana. Te mostraré la propuesta y solo se aplica si la confirmas.
           </p>
         </div>
-        <div className="provider-badge">
-          <span className="label">Proveedor activo</span>
-          <span
-            className={`badge ${providers?.active === "offline" || !providers ? "badge--neutral" : "badge--ok"}`}
-          >
-            {providers
-              ? providers.active === "offline"
-                ? "offline determinista"
-                : providers.active
-              : "cargando…"}
-          </span>
-        </div>
+        {sprints.length > 1 && (
+          <div className="field" style={{ minWidth: 220 }}>
+            <label htmlFor="assistant-sprint">Horario a ajustar</label>
+            <select
+              id="assistant-sprint"
+              value={sprintId}
+              onChange={(e) => setSprintId(e.target.value)}
+            >
+              {sprints.map((s) => (
+                <option key={s.id} value={s.id}>
+                  {sprintOptionLabel(s)} · {s.start_date}
+                </option>
+              ))}
+            </select>
+          </div>
+        )}
       </div>
 
       {pageError && (
@@ -384,41 +339,29 @@ export default function AsistenteScreen() {
         </div>
       )}
 
-      <div className="assistant-context">
-        <div className="field field--inline">
-          <label htmlFor="assistant-sprint">Sprint de contexto</label>
-          <select
-            id="assistant-sprint"
-            value={sprintId}
-            onChange={(e) => setSprintId(e.target.value)}
-          >
-            <option value="">Sin sprint (borrador)</option>
-            {sprints.map((s) => (
-              <option key={s.id} value={s.id}>
-                #{s.id} · {sprintOptionLabel(s)} · {s.start_date}
-              </option>
-            ))}
-          </select>
-        </div>
-        <p className="muted assistant-context__note">
-          El asistente nunca asigna minutos finales: solo cambia restricciones. La asignación, los
-          bloques y el diff los calcula el optimizador.
-        </p>
-      </div>
-
       <div className="chat-thread" role="log" aria-live="polite" aria-label="Conversación con el asistente">
         {messages.length === 0 && (
           <div className="chat-empty">
-            <h3>Empieza con un cambio concreto</h3>
-            <p className="muted">
-              Ejemplos de lo que entiende el asistente en modo offline o con proveedor LLM:
+            <h3>¿Qué quieres ajustar hoy?</h3>
+            <p className="muted" style={{ marginTop: 6, marginBottom: 14 }}>
+              Puedes agregar eventos urgentes, cambiar horas o subir la prioridad de una actividad.
             </p>
-            <ul className="chat-examples">
-              <li>“Necesito más descanso” → amplía la banda de descanso.</li>
-              <li>“Menos Ocio” → reduce la banda semanal de Ocio.</li>
-              <li>“Olvidé un trámite mañana de 10 a 12” → bloquea un evento urgente en el calendario.</li>
-              <li>“Tengo reunión el miércoles de 15:00 a 17:00” → fija el evento en el día exacto.</li>
-            </ul>
+            <div className="composer__prompts">
+              {SUGGESTIONS.map((prompt) => (
+                <button
+                  key={prompt}
+                  type="button"
+                  className="chip"
+                  disabled={sending}
+                  onClick={() => {
+                    setInput(prompt);
+                    textareaRef.current?.focus();
+                  }}
+                >
+                  {prompt}
+                </button>
+              ))}
+            </div>
           </div>
         )}
         {messages.map((item) =>
@@ -438,28 +381,12 @@ export default function AsistenteScreen() {
             <div className="msg__meta">
               <span className="msg__author">Asistente</span>
             </div>
-            <p className="muted">Interpretando tu mensaje…</p>
+            <p className="muted">Pensando propuesta…</p>
           </div>
         )}
       </div>
 
       <form className="composer" onSubmit={(e) => void sendMessage(e)}>
-        <div className="composer__prompts">
-          {QUICK_PROMPTS.map((prompt) => (
-            <button
-              key={prompt}
-              type="button"
-              className="chip"
-              disabled={sending}
-              onClick={() => {
-                setInput(prompt);
-                textareaRef.current?.focus();
-              }}
-            >
-              {prompt}
-            </button>
-          ))}
-        </div>
         <label className="label" htmlFor="assistant-input">
           Tu mensaje
         </label>
@@ -468,7 +395,7 @@ export default function AsistenteScreen() {
           ref={textareaRef}
           rows={2}
           maxLength={4000}
-          placeholder="Ej. Necesito más descanso, tengo trámite el martes de 10 a 12…"
+          placeholder="Ej. Tengo un parcial el jueves de 2 a 4pm, o sube Dormir a 56 horas semanales…"
           value={input}
           onChange={(e) => setInput(e.target.value)}
           onKeyDown={(e) => {
@@ -479,8 +406,8 @@ export default function AsistenteScreen() {
           }}
         />
         <div className="composer__foot">
-          <span className="muted mono" style={{ fontSize: "var(--text-xs)" }}>
-            {input.length} / 4000 · Enter envía · Shift+Enter salto de línea
+          <span className="muted" style={{ fontSize: "var(--text-xs)" }}>
+            Enter para enviar · Shift+Enter para nueva línea
           </span>
           <button type="submit" className="btn btn--primary" disabled={sending || !input.trim()}>
             {sending ? "Enviando…" : "Enviar"}

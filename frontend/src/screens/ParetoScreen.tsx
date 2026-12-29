@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 
 import { apiRequest, errorMessage } from "../api/client";
 import type { Activity, ParetoOut, ParetoSolution, Sprint } from "../api/types";
-import ParetoChart, { AXIS_LABELS } from "../components/ParetoChart";
+
+const AXIS_NAMES = ["Enfoque", "Salud", "Tiempo libre"];
 
 function todayIso(): string {
   const now = new Date();
@@ -59,7 +60,6 @@ export default function ParetoScreen() {
       ]);
       setActivities(acts);
       setResult(pareto);
-      // Preselecciona un punto intermedio (equilibrado) si hay varios
       setSelectedIdx(Math.floor((pareto.solutions.length - 1) / 2));
     } catch (err) {
       setError(errorMessage(err));
@@ -118,9 +118,9 @@ export default function ParetoScreen() {
     <main className="page-shell">
       <div className="page-head">
         <div>
-          <h1>Elige cómo repartir tus 2 semanas</h1>
+          <h1>Elige tu plan</h1>
           <p className="lede">
-            Escoge el balance que mejor se adapte a tu semana actual y genera tu calendario.
+            Compara las opciones según lo que quieras priorizar estas 2 semanas y genera tu calendario.
           </p>
         </div>
         <button type="button" className="btn btn--ghost" disabled={loading} onClick={() => void load()}>
@@ -143,59 +143,47 @@ export default function ParetoScreen() {
 
       {!loading && !error && solutions.length === 0 && (
         <div className="empty" style={{ marginTop: 24 }}>
-          <h3>No se pudo armar un plan</h3>
+          <h3>Aún no hay suficientes actividades</h3>
           <p className="muted">
-            Revisa tus actividades: asegúrate de tener al menos una activa y horas razonables.
+            Agrega al menos una actividad activa con sus horas semanales para armar opciones de horario.
           </p>
+          <Link to="/actividades" className="btn btn--primary">
+            Ir a Actividades →
+          </Link>
         </div>
       )}
 
       {!loading && !error && selected && (
         <div className="simple-plan-layout">
-          <div>
-            <div className="plan-cards" role="radiogroup" aria-label="Opciones de plan">
-              {solutions.map((sol, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  className={`plan-card${idx === safeIdx ? " active" : ""}`}
-                  aria-pressed={idx === safeIdx}
-                  onClick={() => setSelectedIdx(idx)}
-                >
-                  <div className="plan-card__title">{labelOption(sol, idx, solutions)}</div>
-                  <div className="plan-card__bars">
-                    {AXIS_LABELS.map((lbl, axisIdx) => {
-                      const maxAxis = Math.max(
-                        1,
-                        ...solutions.map((s) => s.axis_scores[axisIdx] ?? 0),
-                      );
-                      const pct = Math.round(((sol.axis_scores[axisIdx] ?? 0) / maxAxis) * 100);
-                      return (
-                        <div key={lbl} className="mini-axis">
-                          <span>{lbl.split("/")[0]}</span>
-                          <div className="mini-axis__track">
-                            <div style={{ width: `${pct}%` }} />
-                          </div>
+          <div className="plan-cards" role="radiogroup" aria-label="Opciones de plan">
+            {solutions.map((sol, idx) => (
+              <button
+                key={idx}
+                type="button"
+                className={`plan-card${idx === safeIdx ? " active" : ""}`}
+                aria-pressed={idx === safeIdx}
+                onClick={() => setSelectedIdx(idx)}
+              >
+                <div className="plan-card__title">{labelOption(sol, idx, solutions)}</div>
+                <div className="plan-card__bars">
+                  {AXIS_NAMES.map((lbl, axisIdx) => {
+                    const maxAxis = Math.max(
+                      1,
+                      ...solutions.map((s) => s.axis_scores[axisIdx] ?? 0),
+                    );
+                    const pct = Math.round(((sol.axis_scores[axisIdx] ?? 0) / maxAxis) * 100);
+                    return (
+                      <div key={lbl} className="mini-axis">
+                        <span>{lbl}</span>
+                        <div className="mini-axis__track">
+                          <div style={{ width: `${pct}%` }} />
                         </div>
-                      );
-                    })}
-                  </div>
-                </button>
-              ))}
-            </div>
-
-            <details className="simple-advanced" style={{ marginTop: 20 }}>
-              <summary>Ver gráfico de frontera de Pareto</summary>
-              <div style={{ paddingTop: 12 }}>
-                <ParetoChart
-                  solutions={solutions}
-                  selected={safeIdx}
-                  onSelect={setSelectedIdx}
-                  xAxis={0}
-                  yAxis={1}
-                />
-              </div>
-            </details>
+                      </div>
+                    );
+                  })}
+                </div>
+              </button>
+            ))}
           </div>
 
           <aside className="selected-panel">
@@ -220,7 +208,7 @@ export default function ParetoScreen() {
 
             <div className="create-sprint">
               <div className="field">
-                <label htmlFor="sprint-start">Empieza el</label>
+                <label htmlFor="sprint-start">Fecha de inicio</label>
                 <input
                   id="sprint-start"
                   type="date"
@@ -234,7 +222,7 @@ export default function ParetoScreen() {
                 disabled={creating}
                 onClick={() => void createSprint()}
               >
-                {creating ? "Generando calendario…" : "Crear calendario"}
+                {creating ? "Generando calendario…" : "Generar calendario"}
               </button>
               {actionError && (
                 <div className="notice notice--error" role="alert">

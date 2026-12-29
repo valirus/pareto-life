@@ -1,46 +1,46 @@
-import { NavLink } from "react-router-dom";
+import { NavLink, useLocation } from "react-router-dom";
 
 import { useAuth } from "../state/auth";
 
-const STEPS = [
-  { to: "/objetivos", num: "1", label: "Actividades" },
-  { to: "/pareto", num: "2", label: "Elegir plan" },
-  { to: "/sprint", num: "3", label: "Calendario" },
+const LINKS = [
+  { to: "/", label: "Inicio" },
+  { to: "/actividades", label: "Actividades" },
+  { to: "/pareto", label: "Planificar" },
+  { to: "/sprint", label: "Calendario" },
+  { to: "/asistente", label: "Asistente IA" },
 ];
 
 export default function Nav() {
   const { user, logout } = useAuth();
+  const location = useLocation();
 
   return (
-    <header className="site-header">
+    <header className="site-header" aria-label="Encabezado principal">
       <div className="site-header__inner">
         <div className="site-header__bar">
-          <NavLink to="/sprint" className="wordmark" aria-label="pareto-life inicio">
+          <NavLink to="/" className="wordmark" aria-label="pareto-life inicio">
             pareto<span>·</span>life
           </NavLink>
 
-          <nav className="steps-nav" aria-label="Secciones principales">
-            {STEPS.map((step) => (
-              <NavLink
-                key={step.to}
-                to={step.to}
-                className={({ isActive }) => `step-link${isActive ? " active" : ""}`}
-              >
-                <span className="step-link__num">{step.num}</span>
-                {step.label}
-              </NavLink>
-            ))}
+          <nav className="main-nav" aria-label="Navegación principal">
+            {LINKS.map((link) => {
+              const active =
+                link.to === "/"
+                  ? location.pathname === "/"
+                  : location.pathname.startsWith(link.to);
+              return (
+                <NavLink
+                  key={link.to}
+                  to={link.to}
+                  className={`nav-link${active ? " nav-link--active" : ""}`}
+                >
+                  {link.label}
+                </NavLink>
+              );
+            })}
           </nav>
 
           <div className="site-header__right">
-            <NavLink
-              to="/asistente"
-              className={({ isActive }) =>
-                `assistant-nav-link${isActive ? " active" : ""}`
-              }
-            >
-              Asistente IA
-            </NavLink>
             <div className="session">
               {user && (
                 <span className="session__email" title={user.email}>

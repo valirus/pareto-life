@@ -3,6 +3,7 @@ import { BrowserRouter, Navigate, Route, Routes } from "react-router-dom";
 import Nav from "./components/Nav";
 import AsistenteScreen from "./screens/AsistenteScreen";
 import AuthScreen from "./screens/AuthScreen";
+import DashboardScreen from "./screens/DashboardScreen";
 import ObjetivosScreen from "./screens/ObjetivosScreen";
 import ParetoScreen from "./screens/ParetoScreen";
 import SprintScreen from "./screens/SprintScreen";
@@ -36,12 +37,14 @@ function AppRoutes() {
     <div className="app-shell">
       <Nav />
       <Routes>
-        <Route path="/objetivos" element={<ObjetivosScreen />} />
+        <Route path="/auth" element={<Navigate to="/" replace />} />
+        <Route path="/" element={<DashboardScreen />} />
+        <Route path="/objetivos" element={<Navigate to="/actividades" replace />} />
+        <Route path="/actividades" element={<ObjetivosScreen />} />
         <Route path="/pareto" element={<ParetoScreen />} />
         <Route path="/sprint" element={<SprintScreen />} />
         <Route path="/asistente" element={<AsistenteScreen />} />
-        <Route path="/auth" element={<Navigate to="/objetivos" replace />} />
-        <Route path="*" element={<Navigate to="/objetivos" replace />} />
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </div>
   );
