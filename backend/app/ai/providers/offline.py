@@ -107,8 +107,12 @@ def build_offline_reply(
                 break
         if rest:
             act = by_name[rest]
-            target = min(10080, int(act["target_min_week"]) + max(30, int(act["target_min_week"]) // 10))
-            maxv = max(int(act["max_min_week"]), target)
+            old_target = int(act["target_min_week"])
+            old_max = int(act["max_min_week"])
+            # Cap the widened target at the activity's own weekly max so the
+            # proposal stays schedulable by the anchor block generator.
+            target = min(old_max, min(10080, old_target + max(30, old_target // 10)))
+            maxv = max(old_max, target)
             op = PatchOp(
                 op=PatchOpType.set_band,
                 activity=rest,
@@ -176,7 +180,7 @@ def build_offline_reply(
             act = by_name[act_name]
             old_target = int(act["target_min_week"])
             old_max = int(act["max_min_week"])
-            new_target = min(10080, old_target + max(30, old_target // 5))
+            new_target = min(old_max, min(10080, old_target + max(30, old_target // 5)))
             new_max = max(old_max, new_target)
             op = PatchOp(
                 op=PatchOpType.set_band,

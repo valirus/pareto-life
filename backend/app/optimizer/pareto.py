@@ -73,9 +73,11 @@ def _solve_milp(
     slack: bool = False,
     maximize_all: bool = False,
     hard_mins: dict[int, int] | None = None,
+    hard_maxs: dict[int, int] | None = None,
 ):
     n = len(specs)
     hard_mins = hard_mins or {}
+    hard_maxs = hard_maxs or {}
     if sum(max(0, int(hard_mins.get(s.id, 0))) for s in specs) > U:
         return None, "infeasible"
     # vars: x_0..x_{n-1}, t_0..t_{n-1}
@@ -93,10 +95,11 @@ def _solve_milp(
     ub = np.full(nvar, np.inf)
     for i, s in enumerate(specs):
         lo = max(0, int(hard_mins.get(s.id, 0)))
-        if lo > s.max_min_week:
+        hi = min(s.max_min_week, int(hard_maxs.get(s.id, s.max_min_week)))
+        if lo > hi:
             return None, "infeasible"
         lb[i] = lo
-        ub[i] = s.max_min_week
+        ub[i] = hi
         ub[n + i] = utility(s.max_min_week, s.min_min_week, s.target_min_week, s.max_min_week, s.priority) + 1.0
 
     rows = []
@@ -167,20 +170,25 @@ def _solve_cpsat(
     objective_axis: int = 0,
     maximize_all: bool = False,
     hard_mins: dict[int, int] | None = None,
+    hard_maxs: dict[int, int] | None = None,
 ):
     L = 50
     model = cp_model.CpModel()
     n = len(specs)
     hard_mins = hard_mins or {}
+    hard_maxs = hard_maxs or {}
     if sum(max(0, int(hard_mins.get(s.id, 0))) for s in specs) > U:
         return None, "infeasible"
     for s in specs:
         lo = max(0, int(hard_mins.get(s.id, 0)))
-        if lo > s.max_min_week:
+        hi = min(s.max_min_week, int(hard_maxs.get(s.id, s.max_min_week)))
+        if lo > hi:
             return None, "infeasible"
     x = [
         model.new_int_var(
-            max(0, int(hard_mins.get(s.id, 0))), s.max_min_week, f"x_{i}"
+            max(0, int(hard_mins.get(s.id, 0))),
+            min(s.max_min_week, int(hard_maxs.get(s.id, s.max_min_week))),
+            f"x_{i}",
         )
         for i, s in enumerate(specs)
     ]
@@ -239,10 +247,11 @@ def _explain_infeasibility(
             model.add(t[i] <= 6 * p * m + 4 * p * x[i])
             model.add(t[i] <= 6 * p * m + 3 * p * q + p * x[i])
         sigmas = {}
-        for axis in (1, 2):
+        eps_items = sorted(eps.items())[:2]
+        for k, (axis, value) in enumerate(eps_items):
             sig = model.new_int_var(0, 100000, f"sigma_{axis}")
             sigmas[axis] = sig
-            model.add(sum(t[i] for i in groups[axis]) + sig >= int(math.ceil(eps[axis] * L)))
+            model.add(sum(t[i] for i in groups[axis]) + sig >= int(math.ceil(float(value) * L)))
         model.minimize(sum(sigmas.values()))
         solver_obj = cp_model.CpSolver()
         solver_obj.parameters.random_seed = 42
@@ -251,7 +260,7 @@ def _explain_infeasibility(
         status = solver_obj.solve(model)
         out = []
         if status in (cp_model.OPTIMAL, cp_model.FEASIBLE):
-            for axis in (1, 2):
+            for axis in sigmas:
                 d = solver_obj.value(sigmas[axis]) / L
                 if d > 1e-6:
                     out.append(
@@ -287,12 +296,12 @@ def _explain_infeasibility(
             row[n + i] = 1.0
             row[i] = -a
             rows.append(row); lows.append(-np.inf); highs.append(b)
-    for k, axis in enumerate((1, 2)):
+    for k, (axis, value) in enumerate(sorted(eps.items())[:2]):
         row = np.zeros(nvar)
         for i in groups[axis]:
             row[n + i] = 1.0
         row[2 * n + k] = 1.0
-        rows.append(row); lows.append(float(eps[axis])); highs.append(np.inf)
+        rows.append(row); lows.append(float(value)); highs.append(np.inf)
     A = lil_matrix((len(rows), nvar))
     for r_idx, r in enumerate(rows):
         A[r_idx, :] = r
@@ -305,7 +314,7 @@ def _explain_infeasibility(
     )
     out = []
     if res.x is not None:
-        for k, axis in enumerate((1, 2)):
+        for k, (axis, _) in enumerate(sorted(eps.items())[:2]):
             d = float(res.x[2 * n + k])
             if d > 1e-5:
                 out.append(
@@ -316,6 +325,20 @@ def _explain_infeasibility(
                     }
                 )
     return out
+
+
+def _anchor_hard_maxs(specs: list[ActivitySpec]) -> dict[int, int]:
+    """Cap daily anchors to the 14-day block generator's schedulable ceiling."""
+    caps: dict[int, int] = {}
+    for s in specs:
+        if s.kind != "anchor_daily":
+            continue
+        lname = s.name.strip().lower()
+        if lname.startswith("dormir"):
+            caps[s.id] = min(s.max_min_week, 7 * s.chunk_max)
+        elif lname.startswith("comer"):
+            caps[s.id] = min(s.max_min_week, 21 * s.chunk_max)
+    return caps
 
 
 def maximize_utility(
@@ -367,10 +390,18 @@ def pareto_frontier(
     groups = partition_axes(specs)
     solver_fn = _solve_cpsat if solver == "cpsat" else _solve_milp
 
+    # Each activity's minimum band is a hard floor so every frontier point is
+    # schedulable downstream: anchor block generators require T = 2*x within
+    # [n*chunk_min, n*chunk_max] (e.g. Comer needs 42 blocks of 25-45 min).
+    hard_mins = {s.id: s.min_min_week for s in specs}
+    hard_maxs = _anchor_hard_maxs(specs)
+
     ideal: list[float] = []
     anchors: list[list[int]] = []
     for axis in range(3):
-        x, status = solver_fn(specs, groups, U, objective_axis=axis, maximize_all=(not groups[axis]))
+        x, status = solver_fn(
+            specs, groups, U, objective_axis=axis, maximize_all=(not groups[axis]), hard_mins=hard_mins, hard_maxs=hard_maxs
+        )
         if x is None:
             # If single-axis objective infeasible (shouldn't happen with x=0), use zeros
             x = [0] * len(specs)
@@ -406,7 +437,7 @@ def pareto_frontier(
     for obj, eps in eps_points:
         if not groups[obj]:
             continue
-        x, status = solver_fn(specs, groups, U, eps=eps, objective_axis=obj)
+        x, status = solver_fn(specs, groups, U, eps=eps, objective_axis=obj, hard_mins=hard_mins, hard_maxs=hard_maxs)
         if x is None:
             detail = _explain_infeasibility(specs, groups, U, eps, solver)
             infeasible_eps.append(
