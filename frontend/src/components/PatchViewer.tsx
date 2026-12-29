@@ -1,77 +1,140 @@
 import type { ConstraintPatch, PatchOp } from "../api/types";
+import {
+  energyLabel,
+  formatHours,
+  formatHoursPerWeek,
+  kindLabel,
+  priorityLabel,
+} from "../lib/format";
 
 const OP_LABELS: Record<string, string> = {
-  set_band: "Ajustar bandas",
+  set_band: "Ajustar horas",
   set_priority: "Cambiar prioridad",
-  set_energy: "Cambiar energía",
-  set_buffer: "Ajustar colchón",
-  add_urgent_event: "Añadir evento urgente",
-  disable_activity: "Desactivar actividad",
-  add_activity: "Añadir actividad",
+  set_energy: "Cambiar franja ideal",
+  set_buffer: "Ajustar margen semanal",
+  add_urgent_event: "Añadir compromiso urgente",
+  disable_activity: "Pausar actividad",
+  add_activity: "Nueva actividad",
 };
 
-const ENERGY_LABELS: Record<string, string> = {
-  high: "alta",
-  medium: "media",
-  low: "baja",
-  rest: "descanso",
-};
+function formatIsoDate(raw: unknown): string {
+  if (typeof raw !== "string" || !raw.trim()) return "—";
+  const date = new Date(raw);
+  if (Number.isNaN(date.getTime())) return raw;
+  return date.toLocaleString("es-ES", {
+    weekday: "short",
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
 
-function fmtValue(value: unknown): string {
-  if (typeof value === "string") return value;
-  if (typeof value === "number" || typeof value === "boolean") return String(value);
-  if (value === null || value === undefined) return "—";
-  if (Array.isArray(value)) return value.map(fmtValue).join(", ");
-  if (typeof value === "object") {
-    return Object.entries(value as Record<string, unknown>)
-      .map(([k, v]) => `${k}=${fmtValue(v)}`)
-      .join(" · ");
+function readNum(obj: Record<string, unknown>, ...keys: string[]): number | undefined {
+  for (const key of keys) {
+    const val = obj[key];
+    if (typeof val === "number" && Number.isFinite(val)) return val;
   }
-  return String(value);
+  return undefined;
 }
 
 function describeOp(op: PatchOp): { subject: string; detail: string } {
   const v = op.value;
+
   switch (op.op) {
     case "set_band": {
       const parts: string[] = [];
-      if (typeof v.min_min_week === "number") parts.push(`mín ${v.min_min_week}`);
-      if (typeof v.target_min_week === "number") parts.push(`meta ${v.target_min_week}`);
-      if (typeof v.max_min_week === "number") parts.push(`máx ${v.max_min_week}`);
-      return { subject: op.activity || "—", detail: `${parts.join(" · ")} min/sem` };
+      const min = readNum(v, "min_min_week");
+      const target = readNum(v, "target_min_week");
+      const max = readNum(v, "max_min_week");
+      if (min !== undefined) parts.push(`Mínimo ${formatHours(min)}`);
+      if (target !== undefined) parts.push(`Meta ${formatHours(target)}`);
+      if (max !== undefined) parts.push(`Máximo ${formatHours(max)}`);
+      return {
+        subject: op.activity || "Actividad",
+        detail: parts.length > 0 ? `${parts.join(" · ")} por semana` : "Banda horaria actualizada",
+      };
     }
-    case "set_priority":
-      return { subject: op.activity || "—", detail: `prioridad ${fmtValue(v.priority)}` };
+
+    case "set_priority": {
+      const pr = readNum(v, "priority");
+      return {
+        subject: op.activity || "Actividad",
+        detail: pr !== undefined ? `Prioridad ${priorityLabel(pr)}` : "Prioridad actualizada",
+      };
+    }
+
     case "set_energy": {
-      const raw = String(v.energy ?? "");
+      const rawEnergy = typeof v.energy === "string" ? v.energy : "";
       return {
-        subject: op.activity || "—",
-        detail: `energía ${ENERGY_LABELS[raw] || raw}`,
+        subject: op.activity || "Actividad",
+        detail: rawEnergy ? `Momento ideal: ${energyLabel(rawEnergy)}` : "Franja actualizada",
       };
     }
-    case "set_buffer":
-      return { subject: "Capacidad", detail: `colchón ${fmtValue(v.buffer_pct)}%` };
-    case "add_urgent_event":
+
+    case "set_buffer": {
+      const pct = readNum(v, "buffer_pct");
       return {
-        subject: String(v.title ?? "Evento urgente"),
-        detail: `${fmtValue(v.start)} → ${fmtValue(v.end)}`,
+        subject: "Margen para imprevistos",
+        detail: pct !== undefined ? `${pct}% de reserva semanal` : "Margen actualizado",
       };
+    }
+
+    case "add_urgent_event": {
+      const title = typeof v.title === "string" && v.title.trim() ? v.title.trim() : "Compromiso urgente";
+      return {
+        subject: title,
+        detail: `${formatIsoDate(v.start)} → ${formatIsoDate(v.end)}`,
+      };
+    }
+
     case "disable_activity":
-      return { subject: op.activity || "—", detail: "se excluye de la planificación" };
-    case "add_activity": {
-      const bands = v.bands && typeof v.bands === "object" ? (v.bands as Record<string, unknown>) : {};
-      const chunks = v.chunks && typeof v.chunks === "object" ? (v.chunks as Record<string, unknown>) : {};
-      const bandText = ["min", "target", "max"]
-        .map((k) => (bands[k] !== undefined ? `${k} ${bands[k]}` : null))
-        .filter(Boolean)
-        .join(" / ");
       return {
-        subject: String(v.name ?? "Nueva actividad"),
-        detail: `${fmtValue(v.pillar)} · ${bandText} min/sem · prioridad ${fmtValue(v.priority)} · ${fmtValue(v.kind)} · energía ${ENERGY_LABELS[String(v.energy)] || fmtValue(v.energy)} · bloques ${fmtValue(chunks.min)}–${fmtValue(chunks.max)}`,
+        subject: op.activity || "Actividad",
+        detail: "Se pausará temporalmente en el horario",
+      };
+
+    case "add_activity": {
+      const name = typeof v.name === "string" && v.name.trim() ? v.name.trim() : "Nueva actividad";
+      const pillar = typeof v.pillar === "string" && v.pillar.trim() ? v.pillar.trim() : "";
+      const bands =
+        v.bands && typeof v.bands === "object" ? (v.bands as Record<string, unknown>) : {};
+      const chunks =
+        v.chunks && typeof v.chunks === "object" ? (v.chunks as Record<string, unknown>) : {};
+
+      const target = readNum(bands, "target", "target_min_week");
+      const min = readNum(bands, "min", "min_min_week");
+      const max = readNum(bands, "max", "max_min_week");
+      const pr = readNum(v, "priority");
+      const energy = typeof v.energy === "string" ? v.energy : "";
+      const kind = typeof v.kind === "string" ? v.kind : "";
+      const cMin = readNum(chunks, "min", "chunk_min");
+      const cMax = readNum(chunks, "max", "chunk_max");
+
+      const parts: string[] = [];
+      if (pillar) parts.push(pillar);
+      if (target !== undefined) parts.push(`Meta ${formatHoursPerWeek(target)}`);
+      else if (min !== undefined && max !== undefined) {
+        parts.push(`${formatHours(min)}–${formatHours(max)}/sem`);
+      }
+      if (pr !== undefined) parts.push(`Prioridad ${priorityLabel(pr)}`);
+      if (kind) parts.push(kindLabel(kind));
+      if (energy) parts.push(energyLabel(energy));
+      if (cMin !== undefined && cMax !== undefined) {
+        parts.push(`sesiones de ${formatHours(cMin)} a ${formatHours(cMax)}`);
+      }
+
+      return {
+        subject: name,
+        detail: parts.join(" · ") || "Se añadirá a tu plan semanal",
       };
     }
+
     default:
-      return { subject: op.activity || "—", detail: fmtValue(v) };
+      return {
+        subject: op.activity || "Cambio propuesto",
+        detail: "Se ajustará al aplicar esta propuesta",
+      };
   }
 }
 
@@ -81,41 +144,36 @@ interface Props {
 
 export default function PatchViewer({ patch }: Props) {
   return (
-    <div className="patch-viewer">
-      <div className="patch-viewer__head">
-        <span className="label">Propuesta de cambio</span>
-        <span className="badge badge--accent">schema v{patch.schema_version}</span>
+    <div className="patch-card" aria-label="Resumen de cambios propuestos">
+      <div>
+        <span className="label">Cambios propuestos</span>
+        <p style={{ fontSize: "var(--text-sm)", fontWeight: 500, marginTop: 4 }}>
+          {patch.intent}
+        </p>
       </div>
-      <p className="patch-viewer__intent">{patch.intent}</p>
-      <div className="table-scroll" role="region" aria-label="Operaciones propuestas" tabIndex={0}>
-        <table className="data-table patch-table">
-          <thead>
-            <tr>
-              <th scope="col">Operación</th>
-              <th scope="col">Actividad</th>
-              <th scope="col">Valor</th>
-              <th scope="col">Motivo</th>
-            </tr>
-          </thead>
-          <tbody>
-            {patch.ops.map((op, idx) => {
-              const { subject, detail } = describeOp(op);
-              return (
-                <tr key={`${op.op}-${idx}`}>
-                  <td>
-                    <span className="patch-op">{OP_LABELS[op.op] || op.op}</span>
-                    <span className="patch-op__raw mono">{op.op}</span>
-                  </td>
-                  <td className="patch-subject">{subject}</td>
-                  <td className="patch-detail">{detail}</td>
-                  <td className="muted">{op.reason}</td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-      {patch.notes && <p className="patch-notes muted">{patch.notes}</p>}
+
+      <ul className="patch-list">
+        {patch.ops.map((op, idx) => {
+          const { subject, detail } = describeOp(op);
+          return (
+            <li key={`${op.op}-${idx}`} className="patch-item">
+              <div className="patch-item__top">
+                <span className="patch-item__title">
+                  {OP_LABELS[op.op] ?? "Ajuste"} · {subject}
+                </span>
+                <span className="patch-item__detail">{detail}</span>
+              </div>
+              {op.reason && <p className="patch-item__reason">{op.reason}</p>}
+            </li>
+          );
+        })}
+      </ul>
+
+      {patch.notes && (
+        <p className="muted" style={{ fontSize: "var(--text-xs)" }}>
+          {patch.notes}
+        </p>
+      )}
     </div>
   );
 }

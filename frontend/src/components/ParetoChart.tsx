@@ -9,12 +9,12 @@ import {
 } from "recharts";
 
 import type { ParetoSolution } from "../api/types";
-import { formatNumber } from "../lib/format";
+import { formatHoursPerWeek, formatNumber } from "../lib/format";
 
 export const AXIS_LABELS = [
-  "Propósito/Formación",
-  "Salud/Recuperación",
-  "Hobbies/Ocio/Social",
+  "Propósito y estudio",
+  "Salud y descanso",
+  "Hobbies, ocio y social",
 ] as const;
 
 interface PointDatum {
@@ -22,10 +22,9 @@ interface PointDatum {
   y: number;
   index: number;
   score: number[];
+  hoursMin?: number[];
 }
 
-// Recharts passes the rendered point geometry to the Scatter `shape` render
-// prop; type it explicitly so `tsc --noEmit` stays at 0 errors.
 interface ScatterShapeProps {
   cx?: number;
   cy?: number;
@@ -38,6 +37,7 @@ interface Props {
   onSelect: (index: number) => void;
   xAxis: number;
   yAxis: number;
+  axisMinutes?: number[][];
 }
 
 function ChartTooltip({
@@ -54,45 +54,67 @@ function ChartTooltip({
   if (!active || !payload || payload.length === 0) return null;
   const point = payload[0]?.payload;
   if (!point) return null;
+
+  const xMin = point.hoursMin?.[xAxis];
+  const yMin = point.hoursMin?.[yAxis];
+
   return (
     <div className="chart-tooltip">
-      <div className="chart-tooltip__title">Punto {point.index + 1}</div>
+      <div className="chart-tooltip__title">Opción {point.index + 1}</div>
       <div className="chart-tooltip__row">
         <span>{AXIS_LABELS[xAxis]}</span>
-        <span className="num">{formatNumber(point.score[xAxis] ?? 0, 1)}</span>
+        <strong className="num">
+          {xMin !== undefined
+            ? formatHoursPerWeek(xMin)
+            : formatNumber(point.score[xAxis] ?? 0, 0)}
+        </strong>
       </div>
       <div className="chart-tooltip__row">
         <span>{AXIS_LABELS[yAxis]}</span>
-        <span className="num">{formatNumber(point.score[yAxis] ?? 0, 1)}</span>
+        <strong className="num">
+          {yMin !== undefined
+            ? formatHoursPerWeek(yMin)
+            : formatNumber(point.score[yAxis] ?? 0, 0)}
+        </strong>
       </div>
     </div>
   );
 }
 
-export default function ParetoChart({ solutions, selected, onSelect, xAxis, yAxis }: Props) {
+export default function ParetoChart({
+  solutions,
+  selected,
+  onSelect,
+  xAxis,
+  yAxis,
+  axisMinutes,
+}: Props) {
   const data: PointDatum[] = solutions.map((sol, index) => ({
     x: sol.axis_scores[xAxis] ?? 0,
     y: sol.axis_scores[yAxis] ?? 0,
     index,
     score: sol.axis_scores,
+    hoursMin: axisMinutes?.[index],
   }));
 
   return (
-    <div className="pareto-chart" aria-label="Gráfico de dispersión de la frontera de Pareto">
+    <div className="pareto-chart" aria-label="Mapa de todas las opciones de plan">
       <ResponsiveContainer width="100%" height={340}>
-        <ScatterChart margin={{ top: 16, right: 24, bottom: 36, left: 16 }}>
-          <CartesianGrid stroke="var(--color-rule)" strokeDasharray="2 4" />
+        <ScatterChart margin={{ top: 18, right: 24, bottom: 40, left: 20 }}>
+          <CartesianGrid stroke="var(--color-rule)" strokeDasharray="3 4" />
           <XAxis
             type="number"
             dataKey="x"
             name={AXIS_LABELS[xAxis]}
+            domain={["dataMin - 100", "dataMax + 100"]}
+            tickFormatter={(v: number) => formatNumber(Math.round(v))}
             tick={{ fill: "var(--color-ink-2)", fontSize: 12, fontFamily: "IBM Plex Mono" }}
-            tickLine={{ stroke: "var(--color-rule)" }}
-            axisLine={{ stroke: "var(--color-rule)" }}
+            tickLine={{ stroke: "var(--color-rule-strong)" }}
+            axisLine={{ stroke: "var(--color-rule-strong)" }}
             label={{
               value: AXIS_LABELS[xAxis],
               position: "insideBottom",
-              offset: -18,
+              offset: -22,
               fill: "var(--color-ink-2)",
               fontSize: 12,
             }}
@@ -101,25 +123,27 @@ export default function ParetoChart({ solutions, selected, onSelect, xAxis, yAxi
             type="number"
             dataKey="y"
             name={AXIS_LABELS[yAxis]}
-            width={72}
+            domain={["dataMin - 100", "dataMax + 100"]}
+            width={76}
+            tickFormatter={(v: number) => formatNumber(Math.round(v))}
             tick={{ fill: "var(--color-ink-2)", fontSize: 12, fontFamily: "IBM Plex Mono" }}
-            tickLine={{ stroke: "var(--color-rule)" }}
-            axisLine={{ stroke: "var(--color-rule)" }}
+            tickLine={{ stroke: "var(--color-rule-strong)" }}
+            axisLine={{ stroke: "var(--color-rule-strong)" }}
             label={{
               value: AXIS_LABELS[yAxis],
               angle: -90,
               position: "insideLeft",
-              offset: 8,
+              offset: 4,
               fill: "var(--color-ink-2)",
               fontSize: 12,
             }}
           />
           <Tooltip
-            cursor={{ strokeDasharray: "3 3", stroke: "var(--color-ink-2)" }}
+            cursor={{ strokeDasharray: "3 3", stroke: "var(--color-ink-3)" }}
             content={<ChartTooltip xAxis={xAxis} yAxis={yAxis} />}
           />
           <Scatter
-            name="Frontera"
+            name="Opciones"
             data={data}
             isAnimationActive={false}
             shape={(props: ScatterShapeProps) => {
@@ -129,10 +153,9 @@ export default function ParetoChart({ solutions, selected, onSelect, xAxis, yAxi
               const r = isSelected ? 8 : 5;
               return (
                 <g
-                  className="pareto-point"
                   role="button"
                   tabIndex={-1}
-                  aria-label={`Seleccionar punto ${payload.index + 1}`}
+                  aria-label={`Seleccionar opción ${payload.index + 1}`}
                   onClick={() => onSelect(payload.index)}
                   style={{ cursor: "pointer" }}
                 >
@@ -140,10 +163,10 @@ export default function ParetoChart({ solutions, selected, onSelect, xAxis, yAxi
                     <circle
                       cx={cx}
                       cy={cy}
-                      r={13}
-                      fill="none"
+                      r={14}
+                      fill="var(--color-accent-soft)"
                       stroke="var(--color-accent)"
-                      strokeWidth={1}
+                      strokeWidth={1.5}
                     />
                   )}
                   <circle
@@ -151,7 +174,7 @@ export default function ParetoChart({ solutions, selected, onSelect, xAxis, yAxi
                     cy={cy}
                     r={r}
                     fill={isSelected ? "var(--color-accent)" : "var(--color-ink)"}
-                    stroke="var(--color-surface)"
+                    stroke="#ffffff"
                     strokeWidth={1.5}
                   />
                 </g>
@@ -161,8 +184,7 @@ export default function ParetoChart({ solutions, selected, onSelect, xAxis, yAxi
         </ScatterChart>
       </ResponsiveContainer>
       <p className="muted chart-hint">
-        Toca un punto para seleccionarlo o usa la lista accesible bajo el gráfico. Ejes:{" "}
-        {AXIS_LABELS[xAxis]} (x) vs {AXIS_LABELS[yAxis]} (y).
+        Haz clic en cualquier punto para ver su reparto semanal en horas.
       </p>
     </div>
   );

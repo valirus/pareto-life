@@ -56,19 +56,32 @@ export default function AuthScreen() {
     <div className="auth-layout">
       <aside className="auth-aside">
         <div>
-          <div className="wordmark" style={{ fontSize: "var(--text-xl)" }}>
+          <div className="wordmark">
             pareto<span>·</span>life
           </div>
-          <h1 style={{ marginTop: "var(--space-12)" }}>
-            Tu tiempo no se reparte solo. <em>Se decide.</em>
+          <h1 style={{ marginTop: "var(--space-10)" }}>
+            Tu semana no se llena sola. <em>La diseñas tú.</em>
           </h1>
-        </div>
-        <div className="auth-aside__foot">
-          <p>14 días = 20,160 minutos. Frontera de Pareto, sprint de 2 semanas y re-planificación ante imprevistos.</p>
-          <p style={{ marginTop: "var(--space-3)" }}>
-            Cada cuenta guarda sus propios pilares, actividades y planes. El optimizador calcula; tú confirmas.
+          <p className="muted" style={{ marginTop: "var(--space-4)", maxWidth: "42ch" }}>
+            Organiza tus metas, descanso y tiempo personal en un horario realista de dos semanas
+            sin sobrecargarte.
           </p>
         </div>
+
+        <ol className="auth-highlights">
+          <li>
+            <span className="auth-highlights__num">1</span>
+            <span>Define tus actividades y cuántas horas quieres dedicarles cada semana.</span>
+          </li>
+          <li>
+            <span className="auth-highlights__num">2</span>
+            <span>Compara 3 planes equilibrados listos para elegir según tu momento.</span>
+          </li>
+          <li>
+            <span className="auth-highlights__num">3</span>
+            <span>Recibe tu horario de 14 días, expórtalo a tu calendario y ajústalo si surge un imprevisto.</span>
+          </li>
+        </ol>
       </aside>
 
       <main className="auth-panel">
@@ -96,18 +109,19 @@ export default function AuthScreen() {
 
           <p className="muted" style={{ fontSize: "var(--text-sm)" }}>
             {mode === "login"
-              ? "Entra con tu correo y contraseña."
-              : "Regístrate con un correo y una contraseña de al menos 8 caracteres."}
+              ? "Entra con tu correo y contraseña para ver tu plan."
+              : "Crea una cuenta personal para guardar tus actividades y horarios."}
           </p>
 
           <form onSubmit={onSubmit} noValidate style={{ display: "grid", gap: "var(--space-4)" }}>
             <div className="field">
-              <label htmlFor="auth-email">Correo</label>
+              <label htmlFor="auth-email">Correo electrónico</label>
               <input
                 id="auth-email"
                 name="email"
                 type="email"
                 autoComplete="email"
+                placeholder="tu@correo.com"
                 value={email}
                 onChange={(e) => setEmail(e.target.value)}
                 aria-invalid={error ? "true" : undefined}
@@ -126,9 +140,7 @@ export default function AuthScreen() {
                 aria-invalid={error ? "true" : undefined}
                 required
               />
-              {mode === "register" && (
-                <span className="hint">Mínimo 8 caracteres.</span>
-              )}
+              {mode === "register" && <span className="hint">Mínimo 8 caracteres.</span>}
             </div>
             {mode === "register" && (
               <div className="field">
@@ -152,14 +164,14 @@ export default function AuthScreen() {
               </div>
             )}
 
-            <button type="submit" className="btn btn--primary" disabled={busy}>
+            <button type="submit" className="btn btn--primary btn--lg btn--full" disabled={busy}>
               {busy
                 ? mode === "login"
                   ? "Entrando…"
                   : "Creando cuenta…"
                 : mode === "login"
                   ? "Entrar"
-                  : "Crear cuenta y entrar"}
+                  : "Crear cuenta y empezar"}
             </button>
           </form>
         </div>

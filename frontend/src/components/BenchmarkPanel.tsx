@@ -30,38 +30,46 @@ export default function BenchmarkPanel() {
   };
 
   return (
-    <div className="collapsible">
+    <div className="accordion">
       <button
         type="button"
-        className="collapsible__toggle"
+        className="accordion__trigger"
         aria-expanded={open}
         aria-controls="benchmark-panel"
         onClick={toggle}
       >
-        <span>
-          <span className="collapsible__eyebrow">Comparativa de métodos</span>
-          <span className="collapsible__title">
-            Benchmark: ε-restricción vs suma ponderada vs NSGA-II
+        <span className="accordion__trigger-text">
+          <span className="accordion__eyebrow">Comparativa de métodos</span>
+          <span className="accordion__title">
+            Benchmark: ε-restricción vs. suma ponderada vs. NSGA-II
           </span>
         </span>
-        <span className="collapsible__icon" aria-hidden="true">
+        <span className="accordion__chevron" aria-hidden="true">
           {open ? "−" : "+"}
         </span>
       </button>
+
       {open && (
-        <div id="benchmark-panel" className="collapsible__body">
-          {loading && <p className="muted">Ejecutando benchmark (puede tardar unos segundos)…</p>}
+        <div id="benchmark-panel" className="accordion__body">
+          {loading && (
+            <p className="muted">Ejecutando comparativa (puede tardar unos segundos)…</p>
+          )}
           {error && (
             <div className="notice notice--error" role="alert">
-              {error}
-              <button type="button" className="btn btn--sm" style={{ marginLeft: 12 }} onClick={() => void load()}>
+              <span>{error}</span>
+              <button type="button" className="btn btn--sm" onClick={() => void load()}>
                 Reintentar
               </button>
             </div>
           )}
           {data && !loading && (
             <>
-              <div className="table-scroll" role="region" aria-label="Resultados del benchmark" tabIndex={0}>
+              <div
+                className="table-scroll"
+                role="region"
+                aria-label="Resultados de comparativa técnica"
+                tabIndex={0}
+              >
                 <table className="data-table">
                   <thead>
                     <tr>
@@ -82,7 +90,7 @@ export default function BenchmarkPanel() {
                         Factible
                       </th>
                       <th scope="col" className="num">
-                        ms
+                        Tiempo (ms)
                       </th>
                     </tr>
                   </thead>
@@ -103,9 +111,8 @@ export default function BenchmarkPanel() {
                   </tbody>
                 </table>
               </div>
-              <p className="muted" style={{ fontSize: "var(--text-xs)", marginTop: "var(--space-2)" }}>
+              <p className="muted" style={{ fontSize: "var(--text-xs)" }}>
                 Semilla {data.seed} · generado {new Date(data.generated_at).toLocaleString("es-ES")}.
-                Misma frontera de referencia y mismo presupuesto de capacidad útil.
               </p>
             </>
           )}

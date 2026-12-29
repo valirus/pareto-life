@@ -1,5 +1,5 @@
 import type { DiffRow } from "../api/types";
-import { formatNumber, formatPercent, formatSigned } from "../lib/format";
+import { formatHours, formatPercent, formatSignedHours } from "../lib/format";
 
 interface Props {
   rows: DiffRow[];
@@ -11,19 +11,28 @@ interface Props {
 
 export default function DiffTable({
   rows,
-  planALabel = "Plan A",
+  planALabel = "Plan actual",
   planBLabel = "Plan B",
   caption,
-  emptyLabel = "Sin diferencias registradas.",
+  emptyLabel = "No hay cambios en tus horas semanales.",
 }: Props) {
   if (rows.length === 0) {
-    return <p className="muted diff-empty">{emptyLabel}</p>;
+    return <p className="muted">{emptyLabel}</p>;
   }
 
+  const ordered = [...rows].sort(
+    (a, b) => Math.abs(b.delta_min) - Math.abs(a.delta_min) || a.activity.localeCompare(b.activity),
+  );
+
   return (
-    <div className="table-scroll" role="region" aria-label={caption || "Diferencias entre planes"} tabIndex={0}>
-      <table className="data-table diff-table">
-        {caption && <caption className="table-caption">{caption}</caption>}
+    <div
+      className="table-scroll"
+      role="region"
+      aria-label={caption || "Diferencias entre planes"}
+      tabIndex={0}
+    >
+      <table className="data-table">
+        {caption && <caption>{caption}</caption>}
         <thead>
           <tr>
             <th scope="col">Actividad</th>
@@ -34,31 +43,27 @@ export default function DiffTable({
               {planBLabel}
             </th>
             <th scope="col" className="num">
-              Δ min
+              Diferencia
             </th>
             <th scope="col" className="num">
-              % meta
-            </th>
-            <th scope="col" className="num">
-              Pérdida util.
+              % de tu meta
             </th>
           </tr>
         </thead>
         <tbody>
-          {rows.map((row) => (
-            <tr key={row.activity}>
-              <th scope="row">{row.activity}</th>
-              <td className="num">{formatNumber(row.plan_a_min)}</td>
-              <td className="num">{formatNumber(row.plan_b_min)}</td>
-              <td
-                className={`num ${row.delta_min < 0 ? "delta-neg" : row.delta_min > 0 ? "delta-pos" : ""}`}
-              >
-                {formatSigned(row.delta_min)}
-              </td>
-              <td className="num">{formatPercent(row.pct_target)}</td>
-              <td className="num">{formatNumber(row.utility_loss, 1)}</td>
-            </tr>
-          ))}
+          {ordered.map((row) => {
+            const deltaClass =
+              row.delta_min < 0 ? "delta-neg" : row.delta_min > 0 ? "delta-pos" : "delta-zero";
+            return (
+              <tr key={row.activity}>
+                <th scope="row">{row.activity}</th>
+                <td className="num">{formatHours(row.plan_a_min)}</td>
+                <td className="num">{formatHours(row.plan_b_min)}</td>
+                <td className={`num ${deltaClass}`}>{formatSignedHours(row.delta_min)}</td>
+                <td className="num">{formatPercent(row.pct_target)}</td>
+              </tr>
+            );
+          })}
         </tbody>
       </table>
     </div>
