@@ -6,7 +6,16 @@ from app.api.deps import get_current_user
 from app.db import get_db
 from app.models.sprint import Sprint
 from app.models.user import User
-from app.schemas.sprint import ChooseIn, DeliverableOut, ProgressIn, SprintIn, SprintOut
+from app.schemas.sprint import (
+    ChooseIn,
+    CrisisIn,
+    DeliverableOut,
+    ProgressIn,
+    ReoptimizeOut,
+    SprintIn,
+    SprintOut,
+)
+from app.services.reoptimize_service import CrisisError, reoptimize_sprint
 from app.services.sprint_service import ChoiceError, choose_sprint, generate_for_choice
 
 router = APIRouter(prefix="/api/sprints", tags=["sprints"])
@@ -101,3 +110,19 @@ def update_progress(
     db.commit()
     db.refresh(sprint)
     return DeliverableOut(**item)
+
+
+@router.post("/{sprint_id}/reoptimize", response_model=ReoptimizeOut)
+def reoptimize(
+    sprint_id: int,
+    payload: CrisisIn,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> ReoptimizeOut:
+    sprint = _owned_sprint(db, user.id, sprint_id)
+    try:
+        out = reoptimize_sprint(db, sprint, payload)
+    except CrisisError as exc:
+        db.rollback()
+        raise HTTPException(status_code=422, detail=str(exc))
+    return ReoptimizeOut.model_validate(out)

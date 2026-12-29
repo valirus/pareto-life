@@ -72,8 +72,12 @@ def _solve_milp(
     objective_axis: int = 0,
     slack: bool = False,
     maximize_all: bool = False,
+    hard_mins: dict[int, int] | None = None,
 ):
     n = len(specs)
+    hard_mins = hard_mins or {}
+    if sum(max(0, int(hard_mins.get(s.id, 0))) for s in specs) > U:
+        return None, "infeasible"
     # vars: x_0..x_{n-1}, t_0..t_{n-1}
     nvar = 2 * n
     c = np.zeros(nvar)
@@ -88,6 +92,10 @@ def _solve_milp(
     lb = np.zeros(nvar)
     ub = np.full(nvar, np.inf)
     for i, s in enumerate(specs):
+        lo = max(0, int(hard_mins.get(s.id, 0)))
+        if lo > s.max_min_week:
+            return None, "infeasible"
+        lb[i] = lo
         ub[i] = s.max_min_week
         ub[n + i] = utility(s.max_min_week, s.min_min_week, s.target_min_week, s.max_min_week, s.priority) + 1.0
 
@@ -158,11 +166,24 @@ def _solve_cpsat(
     eps: dict[int, float] | None = None,
     objective_axis: int = 0,
     maximize_all: bool = False,
+    hard_mins: dict[int, int] | None = None,
 ):
     L = 50
     model = cp_model.CpModel()
     n = len(specs)
-    x = [model.new_int_var(0, s.max_min_week, f"x_{i}") for i, s in enumerate(specs)]
+    hard_mins = hard_mins or {}
+    if sum(max(0, int(hard_mins.get(s.id, 0))) for s in specs) > U:
+        return None, "infeasible"
+    for s in specs:
+        lo = max(0, int(hard_mins.get(s.id, 0)))
+        if lo > s.max_min_week:
+            return None, "infeasible"
+    x = [
+        model.new_int_var(
+            max(0, int(hard_mins.get(s.id, 0))), s.max_min_week, f"x_{i}"
+        )
+        for i, s in enumerate(specs)
+    ]
     t = []
     for i, s in enumerate(specs):
         su = utility(s.max_min_week, s.min_min_week, s.target_min_week, s.max_min_week, s.priority)
@@ -302,13 +323,16 @@ def maximize_utility(
     U: int,
     solver: str = "milp",
     objective_axis: int | None = None,
+    hard_mins: dict[int, int] | None = None,
 ) -> tuple[list[int], str]:
     groups = partition_axes(specs)
     solver_fn = _solve_cpsat if solver == "cpsat" else _solve_milp
     if objective_axis is None:
-        x, status = solver_fn(specs, groups, U, maximize_all=True)
+        x, status = solver_fn(specs, groups, U, maximize_all=True, hard_mins=hard_mins)
     else:
-        x, status = solver_fn(specs, groups, U, objective_axis=objective_axis)
+        x, status = solver_fn(
+            specs, groups, U, objective_axis=objective_axis, hard_mins=hard_mins
+        )
     if x is None:
         return None, status
     return x, status

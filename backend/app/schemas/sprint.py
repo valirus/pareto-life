@@ -3,6 +3,8 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.schemas.optimize import DiffRow
+
 
 class SprintIn(BaseModel):
     model_config = ConfigDict(extra="ignore")
@@ -61,3 +63,12 @@ class CrisisIn(BaseModel):
     lost_windows: list[CrisisWindow] = Field(default_factory=list)
     urgent_event: UrgentEventIn | None = None
     lost_minutes: int | None = Field(default=None, ge=0)
+
+
+class ReoptimizeOut(BaseModel):
+    plan_b: SprintOut
+    diff: list[DiffRow]
+    utility_loss_total: float
+    warnings: list[dict[str, Any]] = Field(default_factory=list)
+    delta_weekly_min: int = 0
+    new_capacity_min: int = 0
