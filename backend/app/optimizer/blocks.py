@@ -112,102 +112,157 @@ def _plan_days(
     start_date: date,
     time_limit: float,
     num_search_workers: int,
+    force_mode: str | None = None,
+    max_long_per_day: int | None = None,
 ):
-    model = cp_model.CpModel()
-    plans: list[_PlanBlock] = []
-    day_load: list[list] = [[] for _ in range(14)]
-    blocks_by_spec: dict[int, list[_PlanBlock]] = {}
+    def _solve_once(_mode: str, budget: float):
+        model = cp_model.CpModel()
+        plans: list[_PlanBlock] = []
+        day_load: list[list] = [[] for _ in range(14)]
+        blocks_by_spec: dict[int, list[_PlanBlock]] = {}
+        used_fixed = False
+        long_by_day: list[list] = [[] for _ in range(14)]
 
-    for spec in sorted(specs, key=lambda s: (s.id, s.name)):
-        x = int(allocations.get(spec.id, 0) or 0)
-        if x <= 0:
-            continue
-        T = 2 * x
-        cmin, cmax = spec.chunk_min, spec.chunk_max
-        if cmin < 1 or cmin > cmax:
-            raise BlocksInfeasible(f"{spec.name}: rango de bloques inválido")
-        act_plans: list[_PlanBlock] = []
+        for spec in sorted(specs, key=lambda s: (s.id, s.name)):
+            x = int(allocations.get(spec.id, 0) or 0)
+            if x <= 0:
+                continue
+            T = 2 * x
+            cmin, cmax = spec.chunk_min, spec.chunk_max
+            if cmin < 1 or cmin > cmax:
+                raise BlocksInfeasible(f"{spec.name}: rango de bloques inválido")
+            act_plans: list[_PlanBlock] = []
 
-        if _is_dormir(spec):
-            n = 14
-            target = _anchor_target(T, n, cmin, cmax, spec.name)
-            durs = []
-            for d in range(14):
-                dur = model.new_int_var(cmin, cmax, f"sleep_d_{d}")
-                b = _PlanBlock(spec, d, dur, fixed_day=d)
-                plans.append(b)
-                act_plans.append(b)
-                durs.append(dur)
-                day_load[d].append(dur)
-            model.add(sum(durs) == target)
-        elif _is_comer(spec):
-            n = 42
-            max_win = min(cmax, min(we - ws for ws, we in COMER_WINDOWS))
-            if max_win < cmin:
-                raise BlocksInfeasible(f"{spec.name}: bloque mínimo no cabe en ventana de comida")
-            target = _anchor_target(T, n, cmin, cmax, spec.name)
-            durs = []
-            idx = 0
-            for d in range(14):
-                for ws, we in COMER_WINDOWS:
-                    max_d = min(cmax, we - ws)
-                    if max_d < cmin:
-                        raise BlocksInfeasible(f"{spec.name}: ventana de comida inválida")
-                    dur = model.new_int_var(cmin, max_d, f"comer_d_{idx}")
-                    b = _PlanBlock(spec, idx, dur, fixed_day=d, window=(ws, we))
+            if _is_dormir(spec):
+                n = 14
+                target = _anchor_target(T, n, cmin, cmax, spec.name)
+                durs = []
+                for d in range(14):
+                    dur = model.new_int_var(cmin, cmax, f"sleep_d_{d}")
+                    b = _PlanBlock(spec, d, dur, fixed_day=d)
                     plans.append(b)
                     act_plans.append(b)
                     durs.append(dur)
                     day_load[d].append(dur)
-                    idx += 1
-            model.add(sum(durs) == target)
-        else:
-            n = _n_blocks(T, cmin, cmax)
-            if n == 0:
-                continue
-            durs = []
-            for bi in range(n):
-                dur = model.new_int_var(cmin, cmax, f"dur_{spec.id}_{bi}")
-                is_day = [model.new_bool_var(f"isday_{spec.id}_{bi}_{d}") for d in range(14)]
-                model.add_exactly_one(is_day)
-                b = _PlanBlock(spec, bi, dur, is_day=is_day)
-                plans.append(b)
-                act_plans.append(b)
-                durs.append(dur)
+                model.add(sum(durs) == target)
+            elif _is_comer(spec):
+                n = 42
+                max_win = min(cmax, min(we - ws for ws, we in COMER_WINDOWS))
+                if max_win < cmin:
+                    raise BlocksInfeasible(f"{spec.name}: bloque mínimo no cabe en ventana de comida")
+                target = _anchor_target(T, n, cmin, cmax, spec.name)
+                durs = []
+                idx = 0
                 for d in range(14):
-                    contrib = model.new_int_var(0, cmax, f"dload_{spec.id}_{bi}_{d}")
-                    model.add(contrib == dur).only_enforce_if(is_day[d])
-                    model.add(contrib == 0).only_enforce_if(is_day[d].Not())
-                    day_load[d].append(contrib)
-            model.add(sum(durs) == T)
+                    for ws, we in COMER_WINDOWS:
+                        max_d = min(cmax, we - ws)
+                        if max_d < cmin:
+                            raise BlocksInfeasible(f"{spec.name}: ventana de comida inválida")
+                        dur = model.new_int_var(cmin, max_d, f"comer_d_{idx}")
+                        b = _PlanBlock(spec, idx, dur, fixed_day=d, window=(ws, we))
+                        plans.append(b)
+                        act_plans.append(b)
+                        durs.append(dur)
+                        day_load[d].append(dur)
+                        idx += 1
+                model.add(sum(durs) == target)
+            else:
+                n = _n_blocks(T, cmin, cmax)
+                if n == 0:
+                    continue
+                use_fixed = (_mode == "fixed") and (n * cmin <= T <= n * cmax)
+                if use_fixed:
+                    used_fixed = True
+                    q, r = divmod(T, n)
+                    fixed_durs = [q + (1 if bi < r else 0) for bi in range(n)]
+                    day_exprs = []
+                    for bi, fdur in enumerate(fixed_durs):
+                        is_day = [model.new_bool_var(f"isday_{spec.id}_{bi}_{d}") for d in range(14)]
+                        model.add_exactly_one(is_day)
+                        b = _PlanBlock(spec, bi, fdur, is_day=is_day)
+                        plans.append(b)
+                        act_plans.append(b)
+                        for d in range(14):
+                            day_load[d].append(fdur * is_day[d])
+                            if fdur > 195:
+                                long_by_day[d].append(is_day[d])
+                        day_expr = sum(d * is_day[d] for d in range(14))
+                        day_exprs.append(day_expr)
+                        if bi > 0 and fixed_durs[bi] == fixed_durs[bi - 1]:
+                            model.add(day_exprs[bi - 1] <= day_exprs[bi])
+                else:
+                    durs = []
+                    for bi in range(n):
+                        dur = model.new_int_var(cmin, cmax, f"dur_{spec.id}_{bi}")
+                        is_day = [model.new_bool_var(f"isday_{spec.id}_{bi}_{d}") for d in range(14)]
+                        model.add_exactly_one(is_day)
+                        b = _PlanBlock(spec, bi, dur, is_day=is_day)
+                        plans.append(b)
+                        act_plans.append(b)
+                        durs.append(dur)
+                        contribs = []
+                        for d in range(14):
+                            contrib = model.new_int_var(0, cmax, f"dload_{spec.id}_{bi}_{d}")
+                            model.add(contrib >= cmin * is_day[d])
+                            model.add(contrib <= cmax * is_day[d])
+                            contribs.append(contrib)
+                            day_load[d].append(contrib)
+                            if max_long_per_day is not None:
+                                if cmin > 195:
+                                    long_by_day[d].append(is_day[d])
+                                elif cmax > 195:
+                                    is_long = model.new_bool_var(f"islong_{spec.id}_{bi}_{d}")
+                                    model.add(contrib >= 196).only_enforce_if(is_long)
+                                    model.add(contrib <= 195).only_enforce_if(is_long.Not())
+                                    long_by_day[d].append(is_long)
+                        model.add(sum(contribs) == dur)
+                    model.add(sum(durs) == T)
 
-            if spec.kind == "flexible_deliverable":
-                target_days = min(n // 2, 5)
-                if target_days > 0:
-                    for week in (0, 1):
-                        presence_vars = []
-                        for d in range(week * 7, week * 7 + 7):
-                            p_day = model.new_bool_var(f"pres_{spec.id}_{week}_{d}")
-                            model.add_max_equality(p_day, [b.is_day[d] for b in act_plans])
-                            presence_vars.append(p_day)
-                        model.add(sum(presence_vars) >= target_days)
+                if spec.kind == "flexible_deliverable":
+                    target_days = min(n // 2, 5)
+                    if target_days > 0:
+                        for week in (0, 1):
+                            presence_vars = []
+                            for d in range(week * 7, week * 7 + 7):
+                                p_day = model.new_bool_var(f"pres_{spec.id}_{week}_{d}")
+                                model.add_max_equality(p_day, [b.is_day[d] for b in act_plans])
+                                presence_vars.append(p_day)
+                            model.add(sum(presence_vars) >= target_days)
 
-        blocks_by_spec[spec.id] = act_plans
+            blocks_by_spec[spec.id] = act_plans
 
-    for d in range(14):
-        model.add(sum(day_load[d]) <= capacity.U_d)
+        for d in range(14):
+            model.add(sum(day_load[d]) <= capacity.U_d)
+            if max_long_per_day is not None and len(long_by_day[d]) > max_long_per_day:
+                model.add(sum(long_by_day[d]) <= max_long_per_day)
 
-    solver = cp_model.CpSolver()
-    solver.parameters.random_seed = 42
-    solver.parameters.max_time_in_seconds = time_limit
-    solver.parameters.num_search_workers = num_search_workers
-    status = solver.solve(model)
+        if _mode == "fixed" and not used_fixed:
+            return None
+        solver = cp_model.CpSolver()
+        solver.parameters.random_seed = 42
+        solver.parameters.max_time_in_seconds = budget
+        solver.parameters.num_search_workers = num_search_workers
+        status = solver.solve(model)
+        return solver, status, plans
+
+    if force_mode is not None:
+        forced = _solve_once(force_mode, time_limit)
+        if forced is None:
+            raise BlocksInfeasible(f"modo {force_mode} no aplicable para repartir bloques")
+        solver, status, plans = forced
+    else:
+        linear_budget = min(time_limit, 10.0) if time_limit > 10.0 else time_limit
+        solver, status, plans = _solve_once("linear", linear_budget)
+        if status == cp_model.UNKNOWN:
+            fallback = _solve_once("fixed", time_limit)
+            if fallback is not None:
+                solver, status, plans = fallback
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         raise BlocksInfeasible(
             f"no se pudo repartir los bloques en los 14 días (estado {solver.status_name(status)})"
         )
     for b in plans:
-        b.dur = int(solver.value(b.dur))
+        b.dur = int(b.dur) if isinstance(b.dur, int) else int(solver.value(b.dur))
         if b.fixed_day is not None:
             b.day = b.fixed_day
         else:
@@ -344,21 +399,50 @@ def generate_blocks(
     start_date: date,
     timezone: str = "America/Lima",
     blocked_intervals: list[tuple[int, int]] | None = None,
-    time_limit: float = 5.0,
+    time_limit: float = 15.0,
     num_search_workers: int = 1,
 ) -> dict:
     blocked = blocked_intervals or []
-    plans = _plan_days(specs, allocations, capacity, start_date, time_limit, num_search_workers)
-
-    energy_relaxed = False
-    solver, status, scheduled = _schedule_times(
-        plans, start_date, blocked, True, time_limit, num_search_workers
-    )
-    if not scheduled and status in (cp_model.INFEASIBLE, cp_model.MODEL_INVALID):
-        energy_relaxed = True
-        solver, status, scheduled = _schedule_times(
-            plans, start_date, blocked, False, time_limit, num_search_workers
+    def _try_schedule(day_plans: list[_PlanBlock]):
+        relaxed = False
+        s, st, sched = _schedule_times(
+            day_plans, start_date, blocked, True, time_limit, num_search_workers
         )
+        if not sched and st in (cp_model.INFEASIBLE, cp_model.MODEL_INVALID):
+            relaxed = True
+            s, st, sched = _schedule_times(
+                day_plans, start_date, blocked, False, time_limit, num_search_workers
+            )
+        return s, st, sched, relaxed
+
+    plans = _plan_days(specs, allocations, capacity, start_date, time_limit, num_search_workers)
+    solver, status, scheduled, energy_relaxed = _try_schedule(plans)
+    if not scheduled and status in (cp_model.INFEASIBLE, cp_model.MODEL_INVALID):
+        # Evita apilar >2 bloques largos (>195 min) en un mismo día cuando Comer + Dormir
+        # fragmentan la jornada en huecos menores a 215 min.
+        for fallback_mode in ("fixed", "linear"):
+            try:
+                alt_plans = _plan_days(
+                    specs,
+                    allocations,
+                    capacity,
+                    start_date,
+                    time_limit,
+                    num_search_workers,
+                    force_mode=fallback_mode,
+                    max_long_per_day=2,
+                )
+            except BlocksInfeasible:
+                continue
+            alt_solver, alt_status, alt_scheduled, alt_relaxed = _try_schedule(alt_plans)
+            if alt_scheduled:
+                solver, status, scheduled, energy_relaxed = (
+                    alt_solver,
+                    alt_status,
+                    alt_scheduled,
+                    alt_relaxed,
+                )
+                break
     if not scheduled:
         raise BlocksInfeasible(
             f"no se pudo ubicar los bloques en 14 días (estado {solver.status_name(status)})"
