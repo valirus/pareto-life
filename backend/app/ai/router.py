@@ -2,12 +2,13 @@ from __future__ import annotations
 
 import json
 import os
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from app.ai.parse import PatchParseError, parse_with_retry
-from app.ai.providers import ProviderError, build_provider
-from app.ai.providers.offline import build_offline_reply
+from app.ai.providers import build_provider
+from app.ai.providers.offline import DEFAULT_TZ, build_offline_reply
 from app.ai.schema import ConstraintPatch
 from app.config import get_settings
 
@@ -18,6 +19,7 @@ KEY_BY_PROVIDER = {
     "inferway": "INFERWAY_API_KEY",
     "groq": "GROQ_API_KEY",
 }
+WEEKDAYS_ES = ["lunes", "martes", "miércoles", "jueves", "viernes", "sábado", "domingo"]
 
 
 def _env(name: str, default: str = "") -> str:
@@ -39,18 +41,19 @@ def resolve_active_provider() -> str:
 def build_system_prompt() -> str:
     schema = json.dumps(ConstraintPatch.model_json_schema(), ensure_ascii=False)
     return (
-        "Eres el asistente de restricciones de pareto-life. Convierte el mensaje del usuario "
-        "en un objeto JSON ConstraintPatch válido. Reglas obligatorias:\n"
-        "- Responde SOLO con un objeto JSON, sin markdown ni explicaciones fuera del JSON.\n"
-        "- Nunca asignes minutos finales ni allocations; solo cambia restricciones.\n"
-        "- ops debe tener entre 1 y 12 elementos; cada op necesita reason en español (1..300 chars).\n"
-        "- activity debe ser el nombre EXACTO de una actividad existente para set_band, "
-        "set_priority, set_energy y disable_activity.\n"
-        "- add_activity requiere name, pillar, bands {min,target,max}, priority, kind, energy, chunks {min,max}.\n"
-        "- set_buffer usa {buffer_pct} entre 0 y 50.\n"
-        "- add_urgent_event usa {title,start,end} ISO-8601, start<end, duración <= 14 días.\n"
-        "- Nada de texto libre: si no hay un cambio claro, devuelve un JSON inválido no; "
-        "mejor responde con texto breve explicando que no hay cambios.\n"
+        "Eres el asistente de planificación de pareto-life (zona horaria Perú, America/Lima, UTC-5).\n"
+        "Tu misión: ayudar al usuario de forma simple y clara a (1) agendar eventos a la hora exacta que pida, "
+        "o (2) decidir QUÉ SACRIFICAR según el peso (priority 1..5) y las horas semanales/diarias de cada actividad.\n"
+        "Reglas obligatorias:\n"
+        "- Responde SOLO con un objeto JSON ConstraintPatch válido (sin markdown alrededor).\n"
+        "- Para eventos con fecha/hora usa op='add_urgent_event' con {title, start, end} en ISO-8601 "
+        "CON OFFSET DE PERÚ '-05:00' (ej: '2026-12-30T18:00:00-05:00'). Respeta estrictamente hoy/mañana/día de la semana "
+        "respecto a FECHA_HORA_ACTUAL_PERU.\n"
+        "- Cuando el usuario pida qué sacrificar o liberar horas, recorta primero actividades flexibles con menor priority (1..3) "
+        "respetando min_min_week <= target_min_week <= max_min_week, protegiendo Dormir, Comer y actividades priority 5.\n"
+        "- En 'intent' escribe un resumen claro en español de lo que propones.\n"
+        "- En 'notes' escribe una recomendación breve y directa (máx 3 frases) explicando qué sacrificas o cómo queda en el horario.\n"
+        "- 'activity' debe coincidir EXACTAMENTE con el nombre de una actividad existente para set_band, set_priority, set_energy y disable_activity.\n"
         f"JSON Schema ConstraintPatch:\n{schema}"
     )
 
@@ -59,21 +62,40 @@ def format_user_prompt(
     message: str,
     activities: list[dict[str, Any]],
     sprint_start: date | None = None,
+    timezone_name: str = DEFAULT_TZ,
 ) -> str:
-    lines = []
+    try:
+        tz = ZoneInfo(timezone_name)
+    except Exception:
+        tz = ZoneInfo(DEFAULT_TZ)
+        timezone_name = DEFAULT_TZ
+
+    now_local = datetime.now(tz)
+    weekday_name = WEEKDAYS_ES[now_local.weekday()]
+    tomorrow = now_local.date() + timedelta(days=1)
+
+    lines = [
+        f"ZONA_HORARIA: {timezone_name} (UTC-5)",
+        f"FECHA_HORA_ACTUAL_PERU: {now_local.isoformat(timespec='minutes')} ({weekday_name})",
+        f"MAÑANA_PERU: {tomorrow.isoformat()} ({WEEKDAYS_ES[tomorrow.weekday()]})",
+    ]
     if sprint_start:
-        lines.append(f"FECHA_INICIO_SPRINT: {sprint_start.isoformat()}")
-    lines.append("ACTIVIDADES:")
+        sprint_end = sprint_start + timedelta(days=13)
+        lines.append(f"VENTANA_HORARIO_ACTUAL: {sprint_start.isoformat()} a {sprint_end.isoformat()}")
+
+    lines.append("ACTIVIDADES (peso=priority de 1 a 5; horas en minutos/semana):")
     for a in activities:
+        hrs_wk = round(int(a.get("target_min_week", 0)) / 60.0, 1)
         lines.append(
-            "- {name} | pillar={pillar} | min={min_min_week} | target={target_min_week} "
-            "| max={max_min_week} | priority={priority} | kind={kind} | energy={energy}".format(
+            "- {name} | peso={priority}/5 | meta={hrs_wk}h/sem (min={min_m}, target={target_m}, max={max_m} min) "
+            "| pillar={pillar} | kind={kind} | energy={energy}".format(
                 name=a["name"],
-                pillar=a.get("pillar", ""),
-                min_min_week=a.get("min_min_week", 0),
-                target_min_week=a.get("target_min_week", 0),
-                max_min_week=a.get("max_min_week", 0),
                 priority=a.get("priority", 3),
+                hrs_wk=hrs_wk,
+                min_m=a.get("min_min_week", 0),
+                target_m=a.get("target_min_week", 0),
+                max_m=a.get("max_min_week", 0),
+                pillar=a.get("pillar", ""),
                 kind=a.get("kind", ""),
                 energy=a.get("energy", ""),
             )
@@ -87,15 +109,21 @@ def run_chat(
     message: str,
     activities: list[dict[str, Any]],
     sprint_start: date | None = None,
+    timezone_name: str = DEFAULT_TZ,
 ) -> tuple[str, ConstraintPatch | None, str]:
     active = resolve_active_provider()
     if active == "offline":
-        reply, patch = build_offline_reply(message, activities, base_date=sprint_start)
+        reply, patch = build_offline_reply(
+            message,
+            activities,
+            base_date=sprint_start,
+            timezone_name=timezone_name,
+        )
         return reply, patch, "offline"
 
     provider = build_provider(active)
     system = build_system_prompt()
-    user = format_user_prompt(message, activities, sprint_start)
+    user = format_user_prompt(message, activities, sprint_start, timezone_name=timezone_name)
     try:
         raw = provider.complete(system, user)
 
@@ -104,18 +132,23 @@ def run_chat(
                 user
                 + "\n\nERROR DE VALIDACIÓN ANTERIOR:\n"
                 + err_text[:1500]
-                + "\nDevuelve únicamente el objeto JSON ConstraintPatch corregido."
+                + "\nDevuelve únicamente el objeto JSON ConstraintPatch corregido (con offset -05:00 para fechas)."
             )
             return provider.complete(system, retry_user)
 
         try:
             patch = parse_with_retry(raw, retry_call)
-            reply = f"Propuesta lista: {patch.intent}. Revisa la vista previa antes de confirmar."
+            reply = patch.notes.strip() if patch.notes else f"Propuesta lista: {patch.intent}."
             return reply, patch, active
         except PatchParseError:
             pass
     except Exception:
         pass
-    # Fallback determinista offline si el proveedor falla o devuelve un patch inválido
-    reply, patch = build_offline_reply(message, activities, base_date=sprint_start)
+
+    reply, patch = build_offline_reply(
+        message,
+        activities,
+        base_date=sprint_start,
+        timezone_name=timezone_name,
+    )
     return reply, patch, "offline"

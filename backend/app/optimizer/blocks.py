@@ -10,6 +10,10 @@ from app.optimizer.types import ActivitySpec
 
 H = HORIZON_MIN
 COMER_WINDOWS = ((420, 570), (750, 870), (1140, 1260))  # 07:00-09:30, 12:30-14:30, 19:00-21:00
+AWAKE_START = 390          # 06:30
+AWAKE_END = 1350           # 22:30
+RELAXED_AWAKE_START = 360  # 06:00 (nunca madrugada 00:00-05:59)
+RELAXED_AWAKE_END = 1365   # 22:45
 
 
 class BlocksInfeasible(Exception):
@@ -54,24 +58,20 @@ def _is_comer(spec: ActivitySpec) -> bool:
     return spec.kind == "anchor_daily" and spec.name.strip().lower().startswith("comer")
 
 
-def _energy_window(energy: str) -> tuple[int, int] | None:
-    # start lower bound and end upper bound in minutes of day
+def _energy_window(energy: str) -> tuple[int, int]:
+    """Ventana horaria realista en minutos del día (siempre dentro del horario despierto)."""
     if energy == "high":
-        return (360, 1200)  # 06:00 - 20:00 (mañana/tarde)
+        return (420, 1140)   # 07:00 - 19:00 (mañana y tarde productiva)
+    if energy == "medium":
+        return (420, 1290)   # 07:00 - 21:30 (horario diurno normal, nunca 00:00)
     if energy == "low":
-        return (720, 1440)  # 12:00 - 24:00 (tarde/noche)
+        return (780, 1350)   # 13:00 - 22:30 (tarde/noche razonable)
     if energy == "rest":
-        return (1200, 1440)  # 20:00 - 24:00 (noche)
-    return None  # medium: libre
+        return (1260, 1380)  # 21:00 - 23:00
+    return (AWAKE_START, AWAKE_END)
 
 
 def _anchor_target(T: int, n: int, cmin: int, cmax: int, name: str) -> int:
-    """Exact 14-day total for an anchor activity (fix §9.x).
-
-    The calendar must match the weekly allocation (T = 2 * x) instead of
-    silently clamping to the chunk range; totals outside [n*cmin, n*cmax]
-    raise BlocksInfeasible so the divergence is explicit, never silent.
-    """
     lo, hi = n * cmin, n * cmax
     if T < lo:
         raise BlocksInfeasible(
@@ -288,8 +288,10 @@ def _schedule_times(
         day = int(b.day)
         day_base = day * 1440
         window = None
+
         if _is_dormir(spec):
-            lo, hi = day_base + 1260, day_base + 1380
+            # Dormir siempre en la noche: entre 21:30 y 23:00
+            lo, hi = day_base + 1290, day_base + 1380
         elif _is_comer(spec) and b.window is not None:
             ws, we = b.window
             lo = day_base + ws
@@ -297,16 +299,17 @@ def _schedule_times(
             window = (day_base + ws, day_base + we)
         else:
             win = _energy_window(spec.energy)
-            if win is not None and energy_hard:
+            if energy_hard:
                 e_lo, e_hi = win
                 lo = day_base + e_lo
                 hi = day_base + e_hi - dur
             else:
-                lo = day_base
-                hi = day_base + 1440 - dur
+                # Incluso relajado, NUNCA antes de las 06:00 ni después de las 22:45
+                lo = day_base + RELAXED_AWAKE_START
+                hi = day_base + RELAXED_AWAKE_END - dur
+
         if lo > hi:
             if energy_hard and not (_is_dormir(spec) or _is_comer(spec)):
-                # infeasible under hard energy -> signal via invalid model
                 m = cp_model.CpModel()
                 m.add(0 == 1)
                 solver = cp_model.CpSolver()
@@ -315,31 +318,27 @@ def _schedule_times(
                 solver.solve(m)
                 return solver, cp_model.INFEASIBLE, []
             raise BlocksInfeasible(
-                f"{spec.name}: el bloque de {dur} min no cabe en su ventana del día {day + 1}"
+                f"{spec.name}: el bloque de {dur} min no cabe en el horario diurno del día {day + 1}"
             )
+
         start = model.new_int_var(lo, hi, f"s_{spec.id}_{b.idx}")
         end = model.new_int_var(lo + dur, hi + dur, f"e_{spec.id}_{b.idx}")
         model.add(end == start + dur)
         iv = model.new_interval_var(start, dur, end, f"iv_{spec.id}_{b.idx}")
+
         if _is_dormir(spec):
-            # Uniform rule (fix §9.x): sleep ends by 07:30 the next morning,
-            # including day 13, which previously used the raw horizon cap.
-            model.add(end <= day_base + 1440 + 450)
+            model.add(end <= day_base + 1440 + 450)  # despierta a más tardar 07:30
         if window is not None:
             model.add(start >= window[0])
             model.add(end <= window[1])
 
-        # energy soft deviation (only for non-anchor flexible blocks)
-        if not _is_dormir(spec) and not _is_comer(spec):
-            win = _energy_window(spec.energy)
-            if win is not None and not energy_hard:
-                e_lo, e_hi = win
-                dev = model.new_bool_var(f"edev_{spec.id}_{b.idx}")
-                model.add(start >= day_base + e_lo).only_enforce_if(dev.Not())
-                model.add(end <= day_base + e_hi).only_enforce_if(dev.Not())
-                objective_terms.append(300 * dev)
+        if not _is_dormir(spec) and not _is_comer(spec) and not energy_hard:
+            e_lo, e_hi = _energy_window(spec.energy)
+            dev = model.new_bool_var(f"edev_{spec.id}_{b.idx}")
+            model.add(start >= day_base + e_lo).only_enforce_if(dev.Not())
+            model.add(end <= day_base + e_hi).only_enforce_if(dev.Not())
+            objective_terms.append(300 * dev)
 
-        # preferred slots bonus for fixed_preferred (never forced)
         if spec.kind == "fixed_preferred":
             slots = list(spec.fixed_slots or [])
             if not slots and spec.name.strip().lower() in {"congregación", "congregacion"}:
@@ -399,10 +398,26 @@ def generate_blocks(
     start_date: date,
     timezone: str = "America/Lima",
     blocked_intervals: list[tuple[int, int]] | None = None,
+    fixed_events: list[dict] | None = None,
     time_limit: float = 15.0,
     num_search_workers: int = 1,
 ) -> dict:
-    blocked = blocked_intervals or []
+    blocked: list[tuple[int, int]] = list(blocked_intervals or [])
+    visible_fixed: list[dict] = []
+    for ev in fixed_events or []:
+        s_min = max(0, int(ev["start_min"]))
+        e_min = min(H, int(ev["end_min"]))
+        if e_min <= s_min:
+            continue
+        blocked.append((s_min, e_min))
+        visible_fixed.append(
+            {
+                "title": str(ev.get("title") or "Evento fijo").strip(),
+                "start_min": s_min,
+                "end_min": e_min,
+            }
+        )
+
     def _try_schedule(day_plans: list[_PlanBlock]):
         relaxed = False
         s, st, sched = _schedule_times(
@@ -418,8 +433,6 @@ def generate_blocks(
     plans = _plan_days(specs, allocations, capacity, start_date, time_limit, num_search_workers)
     solver, status, scheduled, energy_relaxed = _try_schedule(plans)
     if not scheduled and status in (cp_model.INFEASIBLE, cp_model.MODEL_INVALID):
-        # Evita apilar >2 bloques largos (>195 min) en un mismo día cuando Comer + Dormir
-        # fragmentan la jornada en huecos menores a 215 min.
         for fallback_mode in ("fixed", "linear"):
             try:
                 alt_plans = _plan_days(
@@ -449,7 +462,7 @@ def generate_blocks(
         )
 
     out_blocks = []
-    for sb in sorted(scheduled, key=lambda item: (solver.value(item.start), item.plan.spec.id, item.plan.idx)):
+    for sb in scheduled:
         start = int(solver.value(sb.start))
         end = int(solver.value(sb.end))
         spec = sb.plan.spec
@@ -465,6 +478,28 @@ def generate_blocks(
         if spec.kind == "flexible_deliverable":
             row["deliverable_week"] = 1 if day < 7 else 2
         out_blocks.append(row)
+
+    # Añadir eventos fijos/urgentes como bloques reales visibles en el calendario y en .ics
+    for ev in visible_fixed:
+        cur = ev["start_min"]
+        end_total = ev["end_min"]
+        while cur < end_total:
+            day = cur // 1440
+            day_end = min(end_total, (day + 1) * 1440)
+            if day < 14 and day_end > cur:
+                out_blocks.append(
+                    {
+                        "activity_id": -1,
+                        "name": ev["title"],
+                        "day": int(day),
+                        "start_min": int(cur),
+                        "end_min": int(day_end),
+                        "energy": "fixed",
+                    }
+                )
+            cur = day_end
+
+    out_blocks.sort(key=lambda r: (r["start_min"], r["end_min"], r["name"]))
 
     deliverables = []
     for spec in sorted(specs, key=lambda s: (s.id, s.name)):

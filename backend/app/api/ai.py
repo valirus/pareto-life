@@ -20,6 +20,7 @@ from app.schemas.ai import (
     SimulateOut,
 )
 from app.services.ai_patch_service import (
+    DEFAULT_TZ,
     PatchApplyError,
     PatchConflictError,
     activity_dicts_for_user,
@@ -69,10 +70,12 @@ def chat(
             raise HTTPException(status_code=404, detail="Sprint not found")
 
     activities = activity_dicts_for_user(db, user.id)
+    tz_name = sprint.timezone if sprint is not None and sprint.timezone else DEFAULT_TZ
     reply, patch, provider = run_chat(
         message,
         activities,
         sprint.start_date if sprint is not None else None,
+        timezone_name=tz_name,
     )
 
     if patch is not None:
@@ -82,8 +85,6 @@ def chat(
             reply = f"{reply} No apliqué cambios: {detail}"
             patch = None
         else:
-            if notes:
-                reply = f"{reply} Nota: {'; '.join(notes)}"
             patch = filtered
 
     user_msg = ChatMessage(

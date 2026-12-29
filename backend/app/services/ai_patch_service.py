@@ -1,8 +1,9 @@
 from __future__ import annotations
 
 from dataclasses import replace
-from datetime import date
+from datetime import date, datetime, time
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
@@ -29,6 +30,8 @@ from app.services.diff_service import build_diff
 from app.services.reoptimize_service import CrisisError, parse_crisis
 from app.services.seed_service import PILLAR_COLORS
 
+DEFAULT_TZ = "America/Lima"
+
 
 class PatchConflictError(RuntimeError):
     pass
@@ -38,10 +41,90 @@ class PatchApplyError(ValueError):
     pass
 
 
+def _today_in_tz(timezone_name: str = DEFAULT_TZ) -> date:
+    try:
+        tz = ZoneInfo(timezone_name)
+    except Exception:
+        tz = ZoneInfo(DEFAULT_TZ)
+    return datetime.now(tz).date()
+
+
+def _parse_event_dt(raw: str, timezone_name: str) -> datetime:
+    try:
+        tz = ZoneInfo(timezone_name)
+    except Exception:
+        tz = ZoneInfo(DEFAULT_TZ)
+    s = raw.strip()
+    if s.endswith("Z"):
+        s = s[:-1] + "+00:00"
+    dt = datetime.fromisoformat(s)
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=tz)
+    return dt.astimezone(tz)
+
+
+def _align_start_date_for_events(
+    start_date: date, events: list[dict[str, str]], timezone_name: str
+) -> date:
+    """Si un evento creado cae fuera de la ventana de 14 días del sprint, alinea start_date."""
+    if not events:
+        return start_date
+    ev_dates: list[date] = []
+    for ev in events:
+        try:
+            ev_dates.append(_parse_event_dt(ev["start"], timezone_name).date())
+        except Exception:
+            continue
+    if not ev_dates:
+        return start_date
+    earliest = min(ev_dates)
+    if earliest < start_date or (earliest - start_date).days >= 14:
+        today_local = _today_in_tz(timezone_name)
+        return min(today_local, earliest)
+    return start_date
+
+
+def _fixed_events_from_raw(
+    events: list[dict[str, str]], start_date: date, timezone_name: str
+) -> list[dict[str, Any]]:
+    try:
+        tz = ZoneInfo(timezone_name)
+    except Exception:
+        tz = ZoneInfo(DEFAULT_TZ)
+    base = datetime.combine(start_date, time.min, tzinfo=tz)
+    out: list[dict[str, Any]] = []
+    for ev in events:
+        s_dt = _parse_event_dt(ev["start"], timezone_name)
+        e_dt = _parse_event_dt(ev["end"], timezone_name)
+        s_min = int(round((s_dt - base).total_seconds() / 60.0))
+        e_min = int(round((e_dt - base).total_seconds() / 60.0))
+        if e_min > s_min:
+            out.append({"title": ev["title"], "start_min": s_min, "end_min": e_min})
+    return out
+
+
+def _existing_events_from_sprint(sprint: Sprint | None) -> list[dict[str, str]]:
+    if sprint is None or not isinstance(sprint.pareto_choice_json, dict):
+        return []
+    raw = sprint.pareto_choice_json.get("urgent_events")
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, str]] = []
+    for item in raw:
+        if isinstance(item, dict) and item.get("title") and item.get("start") and item.get("end"):
+            out.append(
+                {
+                    "title": str(item["title"]).strip(),
+                    "start": str(item["start"]),
+                    "end": str(item["end"]),
+                }
+            )
+    return out
+
+
 def filter_patch_for_activities(
     patch: ConstraintPatch, activities: list[dict[str, Any]]
 ) -> tuple[ConstraintPatch | None, list[str]]:
-    """Discard ops referencing unknown/duplicate activities or invalid merged bands."""
     notes: list[str] = []
     if patch.notes:
         notes.append(patch.notes)
@@ -89,10 +172,6 @@ def filter_patch_for_activities(
                 )
                 continue
             working[activity_name] = merged
-        if op.op == PatchOpType.disable_activity:
-            # Disabled activities can no longer receive band edits later in the patch.
-            kept.append(op)
-            continue
         kept.append(op)
 
     if not kept:
@@ -147,7 +226,7 @@ def _blocked_from_events(
             )
             intervals, _ = parse_crisis(start_date, timezone, payload)
         except (CrisisError, ValueError) as exc:
-            raise PatchApplyError(f"Evento urgente inválido: {exc}") from exc
+            raise PatchApplyError(f"Evento inválido: {exc}") from exc
         blocked.extend(intervals)
     return _merge_intervals(blocked)
 
@@ -223,7 +302,6 @@ def _simulated_specs(
     int,
     list[dict[str, str]],
 ]:
-    """Return (all_specs, active_specs, buffer_pct, fixed_overhead, urgent_events)."""
     specs = load_user_specs(db, user_id)
     overhead = db.get(OverheadBuffer, user_id)
     buffer_pct = overhead.buffer_pct if overhead else 10
@@ -322,21 +400,24 @@ def simulate_patch(db: Session, user_id: int, patch_id: int) -> dict[str, Any]:
         raise PatchConflictError("El patch ya fue aplicado")
     patch = _parse_stored_patch(msg)
     base = _base_sprint_for_simulate(db, user_id, msg)
-    start_date = base.start_date if base is not None else date.today()
-    timezone = base.timezone if base is not None else "America/Lima"
+    timezone = base.timezone if base is not None else DEFAULT_TZ
+    raw_start = base.start_date if base is not None else _today_in_tz(timezone)
 
-    all_specs, active_specs, buffer_pct, fixed_overhead, events = _simulated_specs(
+    all_specs, active_specs, buffer_pct, fixed_overhead, new_events = _simulated_specs(
         db, user_id, patch
     )
+    all_events = _existing_events_from_sprint(base) + new_events
+    start_date = _align_start_date_for_events(raw_start, new_events, timezone)
     capacity = useful_capacity(buffer_pct, fixed_overhead)
-    blocked = _blocked_from_events(events, start_date, timezone)
+    blocked = _blocked_from_events(all_events, start_date, timezone)
+    fixed_ev_blocks = _fixed_events_from_raw(all_events, start_date, timezone)
 
     alloc_a = _allocations_from_sprint(base)
     summary: dict[str, Any] = {
         "capacity_min": capacity.U,
         "buffer_pct": buffer_pct,
         "n_ops": len(patch.ops),
-        "urgent_events": events,
+        "urgent_events": all_events,
     }
     if not active_specs:
         msg.patch_status = "simulated"
@@ -371,7 +452,7 @@ def simulate_patch(db: Session, user_id: int, patch_id: int) -> dict[str, Any]:
     feasible = True
     error: str | None = None
     energy_relaxed = False
-    n_blocks = 0
+    preview_blocks: list[dict[str, Any]] = []
     try:
         result = generate_blocks(
             active_specs,
@@ -380,9 +461,10 @@ def simulate_patch(db: Session, user_id: int, patch_id: int) -> dict[str, Any]:
             start_date,
             timezone=timezone,
             blocked_intervals=blocked,
+            fixed_events=fixed_ev_blocks,
         )
         energy_relaxed = bool(result["energy_relaxed"])
-        n_blocks = len(result["blocks"])
+        preview_blocks = result["blocks"]
     except BlocksInfeasible as exc:
         feasible = False
         error = exc.message
@@ -395,7 +477,8 @@ def simulate_patch(db: Session, user_id: int, patch_id: int) -> dict[str, Any]:
             "axis_scores": [round(v, 4) for v in axis_scores],
             "utility_loss_total": total_loss,
             "energy_relaxed": energy_relaxed,
-            "n_blocks": n_blocks,
+            "n_blocks": len(preview_blocks),
+            "preview_blocks": preview_blocks,
         }
     )
     if error:
@@ -433,17 +516,10 @@ def _apply_ops_to_db(db: Session, user_id: int, patch: ConstraintPatch) -> None:
             value = normalize_add_activity_value(op.value)
             if value["name"].casefold() in {n.casefold() for n in by_name}:
                 raise PatchApplyError(f"La actividad «{value['name']}» ya existe")
-            pillar = pillar_by_name.get(value["pillar"])
-            if pillar is None:
-                # Reuse a case-insensitive match if present.
-                pillar = next(
-                    (
-                        p
-                        for p in pillars
-                        if p.name.casefold() == value["pillar"].casefold()
-                    ),
-                    None,
-                )
+            pillar = pillar_by_name.get(value["pillar"]) or next(
+                (p for p in pillars if p.name.casefold() == value["pillar"].casefold()),
+                None,
+            )
             if pillar is None:
                 max_pillar_pos += 1
                 pillar = Pillar(
@@ -513,9 +589,6 @@ def apply_patch(db: Session, user_id: int, patch_id: int, confirm: bool) -> int:
     msg = _owned_patch(db, user_id, patch_id)
     if not confirm:
         raise PatchConflictError("Se requiere confirm: true para aplicar el patch")
-    # Atomic claim (fix §9.x): only one concurrent apply can move the patch
-    # from proposed/simulated to applying; rowcount != 1 means someone else
-    # won the race (or the patch is already applied) -> 409.
     claimed = db.execute(
         update(ChatMessage)
         .where(
@@ -532,86 +605,71 @@ def apply_patch(db: Session, user_id: int, patch_id: int, confirm: bool) -> int:
             "El patch no está en un estado aplicable (ya fue aplicado o hay otro apply en curso)"
         )
     patch = _parse_stored_patch(msg)
-
-    # Unify base-sprint resolution with simulate_patch: same sprint when
-    # msg.sprint_id is set, latest chosen sprint fallback when it is None.
     source = _base_sprint_for_simulate(db, user_id, msg)
 
-    start_date = source.start_date if source is not None else date.today()
-    timezone = source.timezone if source is not None else "America/Lima"
-    events = _urgent_events_from_patch(patch)
+    timezone = source.timezone if source is not None else DEFAULT_TZ
+    raw_start = source.start_date if source is not None else _today_in_tz(timezone)
+    new_events = _urgent_events_from_patch(patch)
+    all_events = _existing_events_from_sprint(source) + new_events
+    start_date = _align_start_date_for_events(raw_start, new_events, timezone)
+
     try:
-        blocked = _blocked_from_events(events, start_date, timezone)
+        blocked = _blocked_from_events(all_events, start_date, timezone)
+        fixed_ev_blocks = _fixed_events_from_raw(all_events, start_date, timezone)
         _apply_ops_to_db(db, user_id, patch)
         db.flush()
 
-        has_chosen_plan = bool(
-            source is not None and source.blocks_json is not None and source.pareto_choice_json
-        )
-        if has_chosen_plan:
-            specs = load_user_specs(db, user_id)
-            if not specs:
-                raise PatchApplyError("No quedan actividades activas")
-            capacity = load_user_capacity(db, user_id)
-            x_vec, status = maximize_utility(specs, capacity.U, solver="milp")
-            if x_vec is None:
-                raise PatchApplyError(
-                    f"No se pudo optimizar con capacidad {capacity.U} (estado {status})"
-                )
-            alloc = {spec.id: int(x_vec[i]) for i, spec in enumerate(specs)}
-            try:
-                result = generate_blocks(
-                    specs,
-                    alloc,
-                    capacity,
-                    start_date,
-                    timezone=timezone,
-                    blocked_intervals=blocked,
-                )
-            except BlocksInfeasible as exc:
-                raise PatchApplyError(exc.message) from exc
-            groups = partition_axes(specs)
-            axis_scores = score_axes(specs, groups, x_vec)
-            choice = {
-                "allocations": {str(k): int(v) for k, v in alloc.items()},
-                "axis_scores": [round(v, 4) for v in axis_scores],
-                "solver": "milp",
-                "feasible": True,
-                "energy_relaxed": bool(result["energy_relaxed"]),
-                "urgent_events": events,
-                "source_patch_id": patch_id,
-            }
-            new_sprint = Sprint(
-                user_id=user_id,
-                start_date=start_date,
+        specs = load_user_specs(db, user_id)
+        if not specs:
+            raise PatchApplyError("No quedan actividades activas")
+        capacity = load_user_capacity(db, user_id)
+        x_vec, status = maximize_utility(specs, capacity.U, solver="milp")
+        if x_vec is None:
+            raise PatchApplyError(
+                f"No se pudo optimizar con capacidad {capacity.U} (estado {status})"
+            )
+        alloc = {spec.id: int(x_vec[i]) for i, spec in enumerate(specs)}
+        try:
+            result = generate_blocks(
+                specs,
+                alloc,
+                capacity,
+                start_date,
                 timezone=timezone,
-                status="active",
-                pareto_choice_json=choice,
-                blocks_json=result["blocks"],
-                deliverables_json=result["deliverables"],
-                parent_sprint_id=source.id,
-                label="IA",
+                blocked_intervals=blocked,
+                fixed_events=fixed_ev_blocks,
             )
-            db.add(new_sprint)
-            db.flush()
-            result_sprint_id = new_sprint.id
-        elif source is not None:
-            # Applying constraints to an existing draft keeps the draft as-is.
-            result_sprint_id = source.id
-        else:
-            draft = Sprint(
-                user_id=user_id,
-                start_date=date.today(),
-                timezone="America/Lima",
-                status="active",
-            )
-            db.add(draft)
-            db.flush()
-            result_sprint_id = draft.id
+        except BlocksInfeasible as exc:
+            raise PatchApplyError(exc.message) from exc
+
+        groups = partition_axes(specs)
+        axis_scores = score_axes(specs, groups, x_vec)
+        choice = {
+            "allocations": {str(k): int(v) for k, v in alloc.items()},
+            "axis_scores": [round(v, 4) for v in axis_scores],
+            "solver": "milp",
+            "feasible": True,
+            "energy_relaxed": bool(result["energy_relaxed"]),
+            "urgent_events": all_events,
+            "source_patch_id": patch_id,
+        }
+        new_sprint = Sprint(
+            user_id=user_id,
+            start_date=start_date,
+            timezone=timezone,
+            status="active",
+            pareto_choice_json=choice,
+            blocks_json=result["blocks"],
+            deliverables_json=result["deliverables"],
+            parent_sprint_id=source.id if source is not None else None,
+            label="IA",
+        )
+        db.add(new_sprint)
+        db.flush()
 
         msg.patch_status = "applied"
         db.commit()
-        return result_sprint_id
+        return new_sprint.id
     except Exception:
         db.rollback()
         raise

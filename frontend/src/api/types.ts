@@ -130,6 +130,8 @@ export interface SprintBlock {
   end_min: number;
   energy: string;
   deliverable_week?: number | null;
+  is_urgent?: boolean;
+  kind?: string | null;
 }
 
 export interface Sprint {

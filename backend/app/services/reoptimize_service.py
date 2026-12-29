@@ -54,7 +54,6 @@ def _merge(intervals: list[tuple[int, int]]) -> list[tuple[int, int]]:
 def parse_crisis(
     start_date: date, timezone: str, payload: CrisisIn
 ) -> tuple[list[tuple[int, int]], int]:
-    """Returns (blocked_intervals, lost_waking_minutes_over_horizon)."""
     try:
         tz = ZoneInfo(timezone)
     except Exception:
@@ -84,7 +83,6 @@ def parse_crisis(
             raise CrisisError("urgent_event: duración máxima 14 días")
         blocked.append((_to_minutes(s_dt, base), _to_minutes(e_dt, base)))
 
-    # Clip/merge blocked intervals for CP-SAT horizon.
     clipped: list[tuple[int, int]] = []
     for s, e in blocked:
         s = max(0, s)
@@ -93,7 +91,6 @@ def parse_crisis(
             clipped.append((s, e))
     merged_blocked = _merge(clipped)
 
-    # Lost waking minutes within the 14-day horizon, merged to avoid double counting.
     lost_horizon = _merge(
         [(max(0, s), min(HORIZON_MIN, e)) for s, e in lost_raw if min(HORIZON_MIN, e) > max(0, s)]
     )
@@ -125,18 +122,31 @@ def reoptimize_sprint(
     capacity = load_user_capacity(db, sprint.user_id)
 
     blocked, lost_waking = parse_crisis(sprint.start_date, sprint.timezone, payload)
+    fixed_events: list[dict] = []
+    if payload.urgent_event is not None:
+        try:
+            tz = ZoneInfo(sprint.timezone)
+        except Exception:
+            tz = ZoneInfo("America/Lima")
+        base = datetime.combine(sprint.start_date, time.min, tzinfo=tz)
+        s_dt = _parse_local(payload.urgent_event.start, tz, "urgent_event.start")
+        e_dt = _parse_local(payload.urgent_event.end, tz, "urgent_event.end")
+        fixed_events.append(
+            {
+                "title": payload.urgent_event.title.strip(),
+                "start_min": _to_minutes(s_dt, base),
+                "end_min": _to_minutes(e_dt, base),
+            }
+        )
+
     if payload.lost_minutes is not None:
         delta_weekly = max(0, int(payload.lost_minutes))
     else:
-        # 14-day horizon -> weekly capacity; round up to never over-allocate.
         delta_weekly = int(math.ceil(lost_waking / 2.0))
     new_u = max(0, capacity.U - delta_weekly)
     if new_u <= 0:
         raise CrisisError(
-            "Capacidad insuficiente tras la crisis (infactible): la pérdida de "
-            f"{delta_weekly} min/sem agota la capacidad previa de {capacity.U} min/sem "
-            "(new_u = 0); no existe un Plan B factible. Reduce los minutos perdidos "
-            "o amplía la capacidad útil antes de re-optimizar."
+            "Capacidad insuficiente tras el imprevisto: la pérdida de horas supera tu tiempo disponible."
         )
 
     hard_mins = {
@@ -146,22 +156,14 @@ def reoptimize_sprint(
     }
     anchor_total = sum(hard_mins.values())
     if anchor_total > new_u:
-        details = ", ".join(
-            f"{s.name}: min {s.min_min_week} min/sem" for s in specs
-        )
         raise CrisisError(
-            f"Capacidad insuficiente tras la crisis: capacidad nueva {new_u} min/sem, "
-            f"mínimos duros de anclas {anchor_total} min/sem. Detalle por actividad: {details}"
+            f"No queda espacio suficiente después de cubrir tus horas esenciales (dormir y comer)."
         )
 
     x_vec, status = maximize_utility(specs, new_u, solver="milp", hard_mins=hard_mins)
     if x_vec is None:
-        details = ", ".join(
-            f"{s.name}: min {s.min_min_week} / target {s.target_min_week}" for s in specs
-        )
         raise CrisisError(
-            f"No se pudo re-optimizar con capacidad {new_u} min/sem (estado {status}). "
-            f"Detalle por actividad: {details}"
+            f"No se pudo recalcular el horario con {new_u} min disponibles (estado {status})."
         )
     alloc_b = {spec.id: int(x_vec[i]) for i, spec in enumerate(specs)}
 
@@ -179,7 +181,7 @@ def reoptimize_sprint(
                     "min_min_week": spec.min_min_week,
                     "plan_b_min": val,
                     "deficit_min": deficit,
-                    "message": f"{spec.name}: déficit de {deficit} min bajo su mínimo semanal",
+                    "message": f"{spec.name}: bajó {deficit} min por debajo de su mínimo semanal",
                 }
             )
 
@@ -191,6 +193,7 @@ def reoptimize_sprint(
             sprint.start_date,
             timezone=sprint.timezone,
             blocked_intervals=blocked,
+            fixed_events=fixed_events,
         )
     except BlocksInfeasible as exc:
         raise CrisisError(exc.message) from exc
