@@ -1,0 +1,17 @@
+.git
+.env
+.env.*
+!.env.example
+.pytest_cache
+backend/.pytest_cache
+backend/.venv
+backend/*.egg-info
+**/__pycache__
+**/*.py[cod]
+*.db
+*.db-journal
+data/*.db
+frontend/node_modules
+frontend/dist
+verification/
+*:Zone.Identifier

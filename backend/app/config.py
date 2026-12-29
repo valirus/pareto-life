@@ -59,7 +59,11 @@ class Settings(BaseSettings):
     @property
     def sqlalchemy_url(self) -> str:
         url = self.DATABASE_URL
-        if url.startswith("sqlite:///./"):
+        if url.startswith("postgres://"):
+            url = "postgresql+psycopg://" + url.removeprefix("postgres://")
+        elif url.startswith("postgresql://"):
+            url = "postgresql+psycopg://" + url.removeprefix("postgresql://")
+        elif url.startswith("sqlite:///./"):
             url = "sqlite:///" + str(REPO_ROOT / url.removeprefix("sqlite:///./"))
         return url
 
