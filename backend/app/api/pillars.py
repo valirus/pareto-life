@@ -44,6 +44,7 @@ def create_pillar(
 
 
 @router.put("/{pillar_id}", response_model=PillarOut)
+@router.patch("/{pillar_id}", response_model=PillarOut)
 def update_pillar(
     pillar_id: int,
     payload: PillarUpdate,

@@ -84,6 +84,7 @@ def create_activity(
 
 
 @router.put("/{activity_id}", response_model=ActivityOut)
+@router.patch("/{activity_id}", response_model=ActivityOut)
 def update_activity(
     activity_id: int,
     payload: ActivityUpdate,

@@ -10,3 +10,4 @@ node_modules/
 frontend/dist/
 *:Zone.Identifier
 verification/screenshots/
+*.egg-info/
