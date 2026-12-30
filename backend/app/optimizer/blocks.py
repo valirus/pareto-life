@@ -144,11 +144,13 @@ def _plan_days(
     num_search_workers: int,
     force_mode: str | None = None,
     max_long_per_day: int | None = None,
+    max_awake_per_day: list[int] | None = None,
 ):
     def _solve_once(_mode: str, budget: float):
         model = cp_model.CpModel()
         plans: list[_PlanBlock] = []
         day_load: list[list] = [[] for _ in range(14)]
+        awake_load: list[list] = [[] for _ in range(14)]
         blocks_by_spec: dict[int, list[_PlanBlock]] = {}
         used_fixed = False
         long_by_day: list[list] = [[] for _ in range(14)]
@@ -165,35 +167,41 @@ def _plan_days(
 
             if _is_dormir(spec):
                 n = 14
-                target = _anchor_target(T, n, cmin, cmax, spec.name)
+                eff_cmin = cmin if n * cmin <= T else max(60, min(cmin, T // n))
+                eff_cmax = cmax if T <= n * cmax else min(720, max(cmax, (T + n - 1) // n))
+                target = _anchor_target(T, n, eff_cmin, eff_cmax, spec.name)
                 durs = []
                 for d in range(14):
-                    dur = model.new_int_var(cmin, cmax, f"sleep_d_{d}")
+                    dur = model.new_int_var(eff_cmin, eff_cmax, f"sleep_d_{d}")
                     b = _PlanBlock(spec, d, dur, fixed_day=d)
                     plans.append(b)
                     act_plans.append(b)
                     durs.append(dur)
                     day_load[d].append(dur)
                 model.add(sum(durs) == target)
-            elif _is_comer(spec):
+            elif _is_comer(spec) and 42 * 15 <= T <= 42 * min(we - ws for ws, we in COMER_WINDOWS):
                 n = 42
-                max_win = min(cmax, min(we - ws for ws, we in COMER_WINDOWS))
-                if max_win < cmin:
+                win_min_span = min(we - ws for ws, we in COMER_WINDOWS)
+                eff_cmin = cmin if n * cmin <= T else max(15, min(cmin, T // n))
+                eff_cmax = cmax if T <= n * cmax else min(win_min_span, max(cmax, (T + n - 1) // n))
+                max_win = min(eff_cmax, win_min_span)
+                if max_win < eff_cmin:
                     raise BlocksInfeasible(f"{spec.name}: bloque mínimo no cabe en ventana de comida")
-                target = _anchor_target(T, n, cmin, cmax, spec.name)
+                target = _anchor_target(T, n, eff_cmin, eff_cmax, spec.name)
                 durs = []
                 idx = 0
                 for d in range(14):
                     for ws, we in COMER_WINDOWS:
-                        max_d = min(cmax, we - ws)
-                        if max_d < cmin:
+                        max_d = min(eff_cmax, we - ws)
+                        if max_d < eff_cmin:
                             raise BlocksInfeasible(f"{spec.name}: ventana de comida inválida")
-                        dur = model.new_int_var(cmin, max_d, f"comer_d_{idx}")
+                        dur = model.new_int_var(eff_cmin, max_d, f"comer_d_{idx}")
                         b = _PlanBlock(spec, idx, dur, fixed_day=d, window=(ws, we))
                         plans.append(b)
                         act_plans.append(b)
                         durs.append(dur)
                         day_load[d].append(dur)
+                        awake_load[d].append(dur)
                         idx += 1
                 model.add(sum(durs) == target)
             else:
@@ -214,6 +222,7 @@ def _plan_days(
                         act_plans.append(b)
                         for d in range(14):
                             day_load[d].append(fdur * is_day[d])
+                            awake_load[d].append(fdur * is_day[d])
                             if fdur > 195:
                                 long_by_day[d].append(is_day[d])
                         day_expr = sum(d * is_day[d] for d in range(14))
@@ -237,6 +246,7 @@ def _plan_days(
                             model.add(contrib <= cmax * is_day[d])
                             contribs.append(contrib)
                             day_load[d].append(contrib)
+                            awake_load[d].append(contrib)
                             if max_long_per_day is not None:
                                 if cmin > 195:
                                     long_by_day[d].append(is_day[d])
@@ -263,6 +273,8 @@ def _plan_days(
 
         for d in range(14):
             model.add(sum(day_load[d]) <= capacity.U_d)
+            if max_awake_per_day is not None and awake_load[d]:
+                model.add(sum(awake_load[d]) <= max_awake_per_day[d])
             if max_long_per_day is not None and len(long_by_day[d]) > max_long_per_day:
                 model.add(sum(long_by_day[d]) <= max_long_per_day)
 
@@ -322,7 +334,8 @@ def _schedule_times(
         window = None
 
         if _is_dormir(spec):
-            lo, hi = day_base + 1290, day_base + 1380
+            lo = day_base + (1260 if 1290 + dur > 1440 + 450 else 1290)
+            hi = day_base + 1380
         elif _is_comer(spec) and b.window is not None:
             ws, we = b.window
             w_start, w_end = day_base + ws, day_base + we
@@ -364,7 +377,8 @@ def _schedule_times(
         iv = model.new_interval_var(start, dur, end, f"iv_{spec.id}_{b.idx}")
 
         if _is_dormir(spec):
-            model.add(end <= day_base + 1440 + 450)
+            sleep_end_cap = max(450, (1260 + dur) - 1440)
+            model.add(end <= day_base + 1440 + sleep_end_cap)
         if window is not None:
             model.add(start >= window[0])
             model.add(end <= window[1])
@@ -480,31 +494,81 @@ def generate_blocks(
             )
         return s, st, sched, relaxed
 
-    plans = _plan_days(specs, allocations, capacity, start_date, time_limit, num_search_workers)
+    def _awake_caps(w_start: int, w_end: int) -> list[int]:
+        win_len = w_end - w_start
+        caps: list[int] = []
+        for d in range(14):
+            base = d * 1440
+            lo_d, hi_d = base + w_start, base + w_end
+            segs = sorted(
+                (max(lo_d, bs), min(hi_d, be))
+                for bs, be in blocked
+                if min(hi_d, be) > max(lo_d, bs)
+            )
+            used = 0
+            cur_s, cur_e = -1, -1
+            for s0, e0 in segs:
+                if s0 > cur_e:
+                    if cur_e > cur_s:
+                        used += cur_e - cur_s
+                    cur_s, cur_e = s0, e0
+                else:
+                    cur_e = max(cur_e, e0)
+            if cur_e > cur_s:
+                used += cur_e - cur_s
+            caps.append(max(0, min(capacity.U_d, win_len - used)))
+        return caps
+
+    strict_caps = _awake_caps(AWAKE_START, AWAKE_END)
+    relaxed_caps = _awake_caps(RELAXED_AWAKE_START, RELAXED_AWAKE_END)
+
+    plans = None
+    last_exc: BlocksInfeasible | None = None
+    for caps_try in (strict_caps, relaxed_caps, None):
+        try:
+            plans = _plan_days(
+                specs,
+                allocations,
+                capacity,
+                start_date,
+                time_limit,
+                num_search_workers,
+                max_awake_per_day=caps_try,
+            )
+            break
+        except BlocksInfeasible as exc:
+            last_exc = exc
+    if plans is None:
+        raise last_exc or BlocksInfeasible("no se pudo repartir los bloques en los 14 días")
+
     solver, status, scheduled, energy_relaxed = _try_schedule(plans)
     if not scheduled and status in (cp_model.INFEASIBLE, cp_model.MODEL_INVALID):
-        for fallback_mode in ("fixed", "linear"):
-            try:
-                alt_plans = _plan_days(
-                    specs,
-                    allocations,
-                    capacity,
-                    start_date,
-                    time_limit,
-                    num_search_workers,
-                    force_mode=fallback_mode,
-                    max_long_per_day=2,
-                )
-            except BlocksInfeasible:
-                continue
-            alt_solver, alt_status, alt_scheduled, alt_relaxed = _try_schedule(alt_plans)
-            if alt_scheduled:
-                solver, status, scheduled, energy_relaxed = (
-                    alt_solver,
-                    alt_status,
-                    alt_scheduled,
-                    alt_relaxed,
-                )
+        for caps_try in (strict_caps, relaxed_caps, None):
+            for fallback_mode in ("fixed", "linear"):
+                try:
+                    alt_plans = _plan_days(
+                        specs,
+                        allocations,
+                        capacity,
+                        start_date,
+                        time_limit,
+                        num_search_workers,
+                        force_mode=fallback_mode,
+                        max_long_per_day=2,
+                        max_awake_per_day=caps_try,
+                    )
+                except BlocksInfeasible:
+                    continue
+                alt_solver, alt_status, alt_scheduled, alt_relaxed = _try_schedule(alt_plans)
+                if alt_scheduled:
+                    solver, status, scheduled, energy_relaxed = (
+                        alt_solver,
+                        alt_status,
+                        alt_scheduled,
+                        alt_relaxed,
+                    )
+                    break
+            if scheduled:
                 break
     if not scheduled:
         raise BlocksInfeasible(

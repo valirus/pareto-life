@@ -511,6 +511,64 @@ def _build_sacrifice_recommendation(
     return reply, patch
 
 
+
+
+def _parse_commute_patch(message: str) -> tuple[str, ConstraintPatch] | None:
+    norm = _norm(message)
+    triggers = ("traslado", "viaje", "ir al", "ir a ", "volver", "ida y vuelta", "cambiarme", "ropa", "holgura", "colchon", "margen", "ducha", "alistarme")
+    if not any(t in norm for t in triggers):
+        return None
+    m_pct = re.search(r"(\d{1,2})\s*%", norm)
+    if m_pct and any(k in norm for k in ("colchon", "margen", "buffer", "holgura")):
+        pct = max(0, min(50, int(m_pct.group(1))))
+        patch = ConstraintPatch(
+            intent=f"Ajustar colchón automático a {pct}%",
+            ops=[PatchOp(op=PatchOpType.set_buffer, value={"buffer_pct": pct}, reason=f"Margen general ajustado a {pct}%")],
+            notes=f"Colchón general ajustado al {pct}% de tu semana.",
+        )
+        return patch.notes, patch
+
+    m_min = re.search(r"(\d+(?:[.,]\d+)?)\s*(h|hr|hrs|hora|horas|m|min|mins|minuto|minutos)\b", norm)
+    if not m_min:
+        return None
+    qty = float(m_min.group(1).replace(",", "."))
+    unit = m_min.group(2)
+    per_trip = int(round(qty * 60)) if unit.startswith("h") else int(round(qty))
+    if per_trip <= 0:
+        return None
+
+    m_days = re.search(r"(\d+)\s*(?:dias|dia|veces)", norm)
+    if "todos los dias" in norm or "diario" in norm or "diaria" in norm:
+        days = 7
+    elif m_days:
+        days = max(1, min(7, int(m_days.group(1))))
+    elif any(k in norm for k in ("semana", "semanal")):
+        days = 1
+    else:
+        days = 5
+
+    round_trip = 2 if ("ida y vuelta" in norm or "ir y volver" in norm or ("ir al" in norm and "solo ida" not in norm)) else 1
+    weekly = min(5040, per_trip * round_trip * days)
+    if days == 1 and round_trip == 1:
+        desc = f"{_fmt_hours(weekly)}/semana"
+    else:
+        tramo = "ida y vuelta" if round_trip == 2 else "por sesión"
+        desc = f"{per_trip} min ({tramo}) × {days} días = {_fmt_hours(weekly)}/sem"
+
+    patch = ConstraintPatch(
+        intent=f"Ajustar traslados y holgura a {_fmt_hours(weekly)}/sem",
+        ops=[
+            PatchOp(
+                op=PatchOpType.set_buffer,
+                value={"fixed_overhead_min_week": weekly},
+                reason=f"Traslado/holgura: {desc}",
+            )
+        ],
+        notes=f"Ajusté tu colchón fijo de traslados y preparación a {_fmt_hours(weekly)} por semana ({desc}).",
+    )
+    return patch.notes, patch
+
+
 def build_offline_reply(
     message: str,
     activities: list[dict[str, Any]],
@@ -522,6 +580,9 @@ def build_offline_reply(
     names = [str(a["name"]) for a in activities]
     by_name = {str(a["name"]): a for a in activities}
     norm = _norm(text)
+    commute_hit = _parse_commute_patch(text)
+    if commute_hit is not None:
+        return commute_hit
     tz = _tz(timezone_name)
     now_local = datetime.now(tz)
 

@@ -46,12 +46,15 @@ def build_system_prompt() -> str:
     return (
         "Eres el asistente de planificación de pareto-life (zona horaria Perú, America/Lima, UTC-5).\n"
         "Tu misión: ayudar al usuario de forma simple y clara a (1) agendar eventos a la hora exacta que pida, "
-        "o (2) decidir QUÉ SACRIFICAR según el peso (priority 1..5) y las horas semanales/diarias de cada actividad.\n"
+        "(2) ajustar su colchón de traslados/preparación/holgura, o (3) decidir QUÉ SACRIFICAR según el peso (priority 1..5) y las horas semanales/diarias de cada actividad.\n"
         "Reglas obligatorias:\n"
         "- Responde SOLO con un objeto JSON ConstraintPatch válido (sin markdown alrededor).\n"
         "- Para eventos con fecha/hora usa op='add_urgent_event' con {title, start, end} en ISO-8601 "
         "CON OFFSET DE PERÚ '-05:00' (ej: '2026-12-30T18:00:00-05:00'). Respeta estrictamente hoy/mañana/día de la semana "
         "respecto a FECHA_HORA_ACTUAL_PERU.\n"
+        "- Si el usuario menciona tiempo de traslado, viaje, cambiarse de ropa, preparación o holgura "
+        "(ej. 'tardo 30 min en ir al trabajo'), calcula el total semanal en minutos y usa op='set_buffer' con "
+        "{'fixed_overhead_min_week': total_min_sem} (o ajusta 'buffer_pct' si habla de porcentaje de margen).\n"
         "- Cuando el usuario pida qué sacrificar o liberar horas, recorta primero actividades flexibles con menor priority (1..3) "
         "respetando min_min_week <= target_min_week <= max_min_week, protegiendo Dormir, Comer y actividades priority 5.\n"
         "- En 'intent' escribe un resumen claro en español de lo que propones.\n"
@@ -93,6 +96,7 @@ def format_user_prompt(
     timezone_name: str = DEFAULT_TZ,
     habit_context: str = "",
     sprint_blocks: list[dict[str, Any]] | None = None,
+    overhead_context: dict[str, int] | None = None,
 ) -> str:
     try:
         tz = ZoneInfo(timezone_name)
@@ -112,6 +116,12 @@ def format_user_prompt(
     if sprint_start:
         sprint_end = sprint_start + timedelta(days=13)
         lines.append(f"VENTANA_HORARIO_ACTUAL: {sprint_start.isoformat()} a {sprint_end.isoformat()}")
+
+    if overhead_context:
+        lines.append(
+            f"COLCHÓN ACTUAL: buffer_pct={overhead_context.get('buffer_pct', 10)}%, "
+            f"traslados_y_holgura_fija={overhead_context.get('fixed_overhead_min_week', 0)} min/sem"
+        )
 
     lines.append("ACTIVIDADES (peso=priority de 1 a 5; horas en minutos/semana):")
     for a in activities:
@@ -147,6 +157,7 @@ def run_chat(
     timezone_name: str = DEFAULT_TZ,
     habit_context: str = "",
     sprint_blocks: list[dict[str, Any]] | None = None,
+    overhead_context: dict[str, int] | None = None,
 ) -> tuple[str, ConstraintPatch | None, str]:
     active = resolve_active_provider()
     if active == "offline":
@@ -161,7 +172,15 @@ def run_chat(
 
     provider = build_provider(active)
     system = build_system_prompt()
-    user = format_user_prompt(message, activities, sprint_start, timezone_name=timezone_name, habit_context=habit_context, sprint_blocks=sprint_blocks)
+    user = format_user_prompt(
+        message,
+        activities,
+        sprint_start,
+        timezone_name=timezone_name,
+        habit_context=habit_context,
+        sprint_blocks=sprint_blocks,
+        overhead_context=overhead_context,
+    )
     try:
         raw = provider.complete(system, user)
 

@@ -113,12 +113,15 @@ class PatchOp(BaseModel):
                 raise ValueError("energy inválido")
 
         elif op == PatchOpType.set_buffer:
-            allowed = {"buffer_pct"}
+            allowed = {"buffer_pct", "fixed_overhead_min_week"}
             if set(value) - allowed:
-                raise ValueError("set_buffer solo admite buffer_pct")
-            if "buffer_pct" not in value:
-                raise ValueError("set_buffer requiere buffer_pct")
-            _int_in_range(value["buffer_pct"], 0, 50, "buffer_pct")
+                raise ValueError("set_buffer solo admite buffer_pct y/o fixed_overhead_min_week")
+            if not value:
+                raise ValueError("set_buffer requiere buffer_pct o fixed_overhead_min_week")
+            if "buffer_pct" in value:
+                _int_in_range(value["buffer_pct"], 0, 50, "buffer_pct")
+            if "fixed_overhead_min_week" in value:
+                _int_in_range(value["fixed_overhead_min_week"], 0, 5040, "fixed_overhead_min_week")
 
         elif op == PatchOpType.add_urgent_event:
             allowed = {"title", "start", "end"}

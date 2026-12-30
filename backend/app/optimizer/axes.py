@@ -1,9 +1,9 @@
 from app.optimizer.types import ActivitySpec
 
 DEFAULT_AXES: tuple[tuple[str, ...], ...] = (
-    ("Propósito", "Formación", "Investigación", "Estudio"),
-    ("Salud",),
-    ("Hobbies", "Descanso", "Social", "Ocio", "Código"),
+    ("Propósito", "Formación", "Investigación", "Estudio", "Estudio / Trabajo", "Trabajo"),
+    ("Salud", "Bienestar", "Ejercicio"),
+    ("Hobbies", "Descanso", "Social", "Ocio", "Código", "Ocio / Personal", "Personal"),
 )
 
 AXIS_LABELS = (

@@ -315,7 +315,10 @@ def _simulated_specs(
 
     for op in patch.ops:
         if op.op == PatchOpType.set_buffer:
-            buffer_pct = int(op.value["buffer_pct"])
+            if "buffer_pct" in op.value:
+                buffer_pct = int(op.value["buffer_pct"])
+            if "fixed_overhead_min_week" in op.value:
+                fixed_overhead = int(op.value["fixed_overhead_min_week"])
             continue
         if op.op == PatchOpType.add_urgent_event:
             urgent_events.append(
@@ -416,6 +419,7 @@ def simulate_patch(db: Session, user_id: int, patch_id: int) -> dict[str, Any]:
     summary: dict[str, Any] = {
         "capacity_min": capacity.U,
         "buffer_pct": buffer_pct,
+        "fixed_overhead_min_week": fixed_overhead,
         "n_ops": len(patch.ops),
         "urgent_events": all_events,
     }
@@ -503,12 +507,15 @@ def _apply_ops_to_db(db: Session, user_id: int, patch: ConstraintPatch) -> None:
             if overhead is None:
                 overhead = OverheadBuffer(
                     user_id=user_id,
-                    buffer_pct=int(op.value["buffer_pct"]),
-                    fixed_overhead_min_week=0,
+                    buffer_pct=int(op.value.get("buffer_pct", 10)),
+                    fixed_overhead_min_week=int(op.value.get("fixed_overhead_min_week", 0)),
                 )
                 db.add(overhead)
             else:
-                overhead.buffer_pct = int(op.value["buffer_pct"])
+                if "buffer_pct" in op.value:
+                    overhead.buffer_pct = int(op.value["buffer_pct"])
+                if "fixed_overhead_min_week" in op.value:
+                    overhead.fixed_overhead_min_week = int(op.value["fixed_overhead_min_week"])
             continue
         if op.op == PatchOpType.add_urgent_event:
             continue

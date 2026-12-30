@@ -8,6 +8,7 @@ from app.ai.router import resolve_active_provider, run_chat
 from app.api.deps import get_current_user
 from app.db import get_db
 from app.models.chat import ChatMessage
+from app.models.overhead import OverheadBuffer
 from app.models.sprint import Sprint
 from app.models.user import User
 from app.schemas.ai import (
@@ -86,6 +87,10 @@ def chat(
         timezone_name=tz_name,
         habit_context=format_habit_context(db, user.id),
         sprint_blocks=sprint.blocks_json if sprint is not None else None,
+        overhead_context=(
+            lambda ov: {"buffer_pct": ov.buffer_pct, "fixed_overhead_min_week": ov.fixed_overhead_min_week}
+            if ov else {"buffer_pct": 10, "fixed_overhead_min_week": 0}
+        )(db.get(OverheadBuffer, user.id)),
     )
 
     if patch is not None:

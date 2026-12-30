@@ -32,7 +32,8 @@ class ActivityIn(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     name: str = Field(min_length=1, max_length=120)
-    pillar_id: int
+    pillar_id: int | None = None
+    auto_classify: bool = False
     min_min_week: int = Field(ge=0, le=10080)
     target_min_week: int = Field(ge=0, le=10080)
     max_min_week: int = Field(ge=0, le=10080)

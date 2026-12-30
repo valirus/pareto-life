@@ -185,7 +185,10 @@ export default function DashboardScreen() {
     () => activeActivities.reduce((sum, a) => sum + a.target_min_week, 0),
     [activeActivities],
   );
+  const bufferPct = overhead?.buffer_pct ?? 10;
+  const fixedOvMin = overhead?.fixed_overhead_min_week ?? 0;
   const capacityMin = usefulCapacity(overhead);
+  const bufferMin = Math.max(0, 10080 - fixedOvMin - capacityMin);
   const freeMin = Math.max(0, capacityMin - occupiedMin);
   const excessMin = Math.max(0, occupiedMin - capacityMin);
   const overloaded = occupiedMin > capacityMin;
@@ -316,6 +319,28 @@ export default function DashboardScreen() {
         </div>
         <div className="dash-bar" role="progressbar" aria-valuenow={occupiedPct} aria-valuemin={0} aria-valuemax={100}>
           <div className="dash-bar__fill" style={{ width: `${occupiedPct}%` }} />
+        </div>
+        <div
+          className="budget-legend"
+          style={{ marginTop: 10, flexWrap: "wrap", alignItems: "center", gap: "6px 14px", fontSize: "0.84rem" }}
+        >
+          <span className="inline-label">
+            Traslados y prep.: <strong>{formatHours(fixedOvMin)}</strong>
+            <InfoBubble
+              label="Traslados y preparación"
+              text="Tiempo estimado por la IA para traslados, cambiarte de ropa o alistarte. Sirve para no empalmar bloques seguidos. Modifícalo en el Asistente IA (ej: «tardo 30 min en ir al trabajo»)."
+            />
+          </span>
+          <span className="inline-label">
+            Colchón ({bufferPct}%): <strong>{formatHours(bufferMin)}</strong>
+            <InfoBubble
+              label="Colchón de imprevistos"
+              text="Reserva de tu semana para pausas y retrasos inesperados. Sirve para mantener un horario realista. Cámbialo en el Asistente IA (ej: «cambia mi colchón al 8%»)."
+            />
+          </span>
+          <Link to="/asistente" className="muted" style={{ marginLeft: "auto" }}>
+            Ajustar con IA →
+          </Link>
         </div>
       </section>
 

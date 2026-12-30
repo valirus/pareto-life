@@ -381,6 +381,8 @@ export default function ObjetivosScreen() {
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [creating, setCreating] = useState(false);
   const [formErr, setFormErr] = useState<string | null>(null);
+  const [organizing, setOrganizing] = useState(false);
+  const [orgNotice, setOrgNotice] = useState<string | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -394,7 +396,6 @@ export default function ObjetivosScreen() {
       setActivities(acts);
       setPillars(pils);
       setOverhead(ov);
-      if (pils.length > 0) setNewPillarId((cur) => cur || pils[0].id);
       if (acts.filter((a) => a.active).length === 0) setShowAdd(true);
     } catch (err) {
       setError(errorMessage(err));
@@ -419,8 +420,30 @@ export default function ObjetivosScreen() {
   const totalTargetMin = dailyMin + weeklyTaskMin;
   const bufferPct = overhead?.buffer_pct ?? 10;
   const fixedOv = overhead?.fixed_overhead_min_week ?? 0;
-  const capacityMin = Math.max(0, Math.round(WEEK_MINUTES * (1 - bufferPct / 100) - fixedOv));
-  const bufferHoursApprox = round1((WEEK_MINUTES * (bufferPct / 100)) / 60);
+  const capacityMin = Math.max(0, Math.floor((WEEK_MINUTES - fixedOv) * (1 - bufferPct / 100)));
+  const bufferMin = Math.max(0, WEEK_MINUTES - fixedOv - capacityMin);
+  const bufferHoursApprox = round1(bufferMin / 60);
+
+  const handleAutoOrganize = async () => {
+    setOrganizing(true);
+    setOrgNotice(null);
+    setError(null);
+    try {
+      const res = await apiRequest<{
+        updated_count: number;
+        fixed_overhead_min_week: number;
+        buffer_pct: number;
+      }>("/api/activities/auto-organize", { method: "POST" });
+      await load();
+      setOrgNotice(
+        `IA lista: ${res.updated_count} actividades clasificadas por área y ${formatHours(res.fixed_overhead_min_week)} estimados para traslados/preparación.`,
+      );
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setOrganizing(false);
+    }
+  };
 
   const filtered = useMemo(() => {
     const list = [...activeList].sort((a, b) => {
@@ -469,28 +492,13 @@ export default function ObjetivosScreen() {
     setCreating(true);
     setFormErr(null);
     try {
-      let targetPillarId = newPillarId || pillars[0]?.id || 0;
-      if (!targetPillarId) {
-        const defaults = [
-          { name: "Estudio / Trabajo", color: "#34506B", position: 0 },
-          { name: "Salud", color: "#3C6B4A", position: 1 },
-          { name: "Personal", color: "#7A2E1C", position: 2 },
-          { name: "Descanso", color: "#5C5A6E", position: 3 },
-        ];
-        const createdPillars = await Promise.all(
-          defaults.map((d) =>
-            apiRequest<Pillar>("/api/pillars", { method: "POST", body: d }),
-          ),
-        );
-        setPillars(createdPillars);
-        targetPillarId = createdPillars[0].id;
-        setNewPillarId(targetPillarId);
-      }
-      const created = await apiRequest<Activity>("/api/activities", {
+      const manualPillar = newPillarId > 0 ? newPillarId : null;
+      await apiRequest<Activity>("/api/activities", {
         method: "POST",
         body: {
           name: newName.trim(),
-          pillar_id: targetPillarId,
+          pillar_id: manualPillar,
+          auto_classify: manualPillar === null,
           priority: newPriority,
           kind: effKind,
           energy: effEnergy,
@@ -498,7 +506,8 @@ export default function ObjetivosScreen() {
           ...bounds,
         },
       });
-      setActivities((prev) => [...prev, created]);
+      await load();
+      setNewPillarId(0);
       setNewName("");
       setNewHours(newFreq === "daily" ? "1" : "4");
       setNewEnergy("auto");
@@ -524,6 +533,17 @@ export default function ObjetivosScreen() {
           </p>
         </div>
         <div className="ux-header-actions">
+          {activeList.length > 0 && (
+            <button
+              type="button"
+              className="btn btn--ghost"
+              disabled={organizing}
+              onClick={() => void handleAutoOrganize()}
+              title="La IA asigna áreas, energía y estima traslados/preparación"
+            >
+              {organizing ? "Organizando…" : "Organizar con IA"}
+            </button>
+          )}
           <button
             type="button"
             className="btn btn--primary"
@@ -538,14 +558,15 @@ export default function ObjetivosScreen() {
       </div>
 
       {error && <div className="notice notice--error">{error}</div>}
+      {orgNotice && <div className="notice">{orgNotice}</div>}
 
       <section className="budget-card">
         <div className="budget-card__top">
           <div className="budget-card__title">
             <strong>Tu semana (168 h)</strong>
             <InfoBubble
-              label="Presupuesto semanal"
-              text={`Reservamos ${bufferPct}% (${bufferHoursApprox} h) para pausas e imprevistos.`}
+              label="Cómo se reparte tu semana"
+              text={`De tus 168 h semanales descontamos ${formatHours(fixedOv)} para traslados/preparación y ${bufferPct}% (${bufferHoursApprox} h) de colchón para imprevistos. Te quedan ${formatHours(capacityMin)} útiles para tus actividades.`}
             />
           </div>
           <span className={`budget-pill ${overbooked ? "budget-pill--warn" : "budget-pill--ok"}`}>
@@ -560,16 +581,30 @@ export default function ObjetivosScreen() {
           <div className="seg-bar__seg seg-bar__seg--active" style={{ width: `${taskPct}%` }} />
         </div>
 
-        <div className="budget-legend">
+        <div className="budget-legend" style={{ flexWrap: "wrap", alignItems: "center", gap: "8px 16px" }}>
           <span>
             <i className="dot dot--routine" /> Diarias: <strong>{formatHours(dailyMin)}</strong>
           </span>
           <span>
             <i className="dot dot--active" /> Semanales: <strong>{formatHours(weeklyTaskMin)}</strong>
           </span>
-          <span>
-            <i className="dot dot--free" /> Margen: <strong>{bufferHoursApprox} h</strong>
+          <span className="inline-label">
+            <i className="dot dot--free" /> Traslados y prep.: <strong>{formatHours(fixedOv)}</strong>
+            <InfoBubble
+              label="Traslados y preparación"
+              text="Tiempo extra estimado por la IA para viajes, cambiarte de ropa o alistarte entre actividades. Para cambiarlo, ve al Asistente IA y dile algo como: «tardo 30 min en ir al trabajo»."
+            />
           </span>
+          <span className="inline-label">
+            <i className="dot dot--free" /> Colchón ({bufferPct}%): <strong>{formatHours(bufferMin)}</strong>
+            <InfoBubble
+              label="Colchón de imprevistos"
+              text="Margen automático para pausas y retrasos inesperados, para que tu horario no quede imposible de cumplir. Puedes ajustarlo en el Asistente IA diciendo: «baja mi colchón al 5%»."
+            />
+          </span>
+          <Link to="/asistente" className="muted" style={{ marginLeft: "auto", fontSize: "0.82rem" }}>
+            Ajustar en Asistente IA →
+          </Link>
         </div>
       </section>
 
