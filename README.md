@@ -91,8 +91,8 @@ Abre <http://localhost:5173>.
 ## Pruebas
 
 ```bash
-cd backend && APP_ENV=test python -m pytest -q
-cd frontend && npm run build
+(cd backend && APP_ENV=test python -m pytest -q)
+(cd frontend && npm run build)
 ```
 
 ## Despliegue
