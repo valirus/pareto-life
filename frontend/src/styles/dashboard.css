@@ -900,3 +900,8 @@
     grid-template-columns: 1fr;
   }
 }
+
+.alloc-row__name {
+  margin-right: auto;
+  text-align: left;
+}

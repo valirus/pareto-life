@@ -140,6 +140,7 @@ export default function HoursRadarChart({ solution, activities }: Props) {
     >();
 
     for (const activity of activities) {
+      if (/dorm/i.test(activity.name)) continue;
       const minutes = solution.allocations[String(activity.id)] ?? 0;
       if (minutes <= 0) continue;
       const label = activity.pillar_name?.trim() || activity.name;
@@ -181,7 +182,7 @@ export default function HoursRadarChart({ solution, activities }: Props) {
         <div>
           <h2 className="radar-panel__title">Horas por pilar</h2>
           <p className="radar-panel__sub">
-            Distribución semanal del plan seleccionado
+            Horas por semana del plan elegido, sin contar el sueño
           </p>
         </div>
       </div>
@@ -211,18 +212,7 @@ export default function HoursRadarChart({ solution, activities }: Props) {
                   <AngleTick {...props} maxChars={maxChars} />
                 )}
               />
-              <PolarRadiusAxis
-                angle={120}
-                tickCount={4}
-                tickFormatter={(value: number) => `${Math.round(value)}h`}
-                tick={{
-                  fill: "var(--color-ink-3)",
-                  fontSize: 11,
-                  fontFamily: "IBM Plex Mono, ui-monospace, monospace",
-                }}
-                tickLine={false}
-                axisLine={false}
-          />
+              <PolarRadiusAxis tick={false} axisLine={false} />
               <Tooltip content={<RadarTooltip />} />
               <Radar
                 name="Horas"
@@ -237,6 +227,13 @@ export default function HoursRadarChart({ solution, activities }: Props) {
           </ResponsiveContainer>
         </div>
       )}
+      <ul style={{ display: "flex", flexWrap: "wrap", gap: "6px 16px", listStyle: "none", padding: 0 }}>
+        {data.map((d) => (
+          <li key={d.subject}>
+            {d.fullLabel} <strong className="num">{d.hours.toFixed(1)} h</strong>
+          </li>
+        ))}
+      </ul>
     </section>
   );
 }

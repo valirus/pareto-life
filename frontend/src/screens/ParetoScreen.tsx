@@ -41,230 +41,44 @@ function formatSignedDelta(deltaMin: number): string | null {
   return `${sign}${formatHours(Math.abs(rounded))}`;
 }
 
-function allocShiftMin(a: ParetoSolution, b: ParetoSolution): number {
-  const keys = new Set([...Object.keys(a.allocations), ...Object.keys(b.allocations)]);
-  let diff = 0;
-  for (const k of keys) {
-    diff += Math.abs((a.allocations[k] ?? 0) - (b.allocations[k] ?? 0));
-  }
-  return diff / 2;
-}
-
-function coveragePct(sol: ParetoSolution, activities: Activity[]): number {
-  const active = activities.filter((a) => a.active && a.target_min_week > 0);
-  if (active.length === 0) return 100;
-  let sumRatio = 0;
-  for (const a of active) {
-    const mins = sol.allocations[String(a.id)] ?? 0;
-    sumRatio += Math.min(1.2, mins / a.target_min_week);
-  }
-  return Math.round((sumRatio / active.length) * 100);
-}
-
-function buildDiffHighlight(
-  sol: ParetoSolution,
-  ref: ParetoSolution,
-  activities: Activity[],
-): string {
-  const byPillar = new Map<string, number>();
-  for (const a of activities) {
-    if (!a.active) continue;
-    const delta = (sol.allocations[String(a.id)] ?? 0) - (ref.allocations[String(a.id)] ?? 0);
-    const label = a.pillar_name?.trim() || a.name;
-    byPillar.set(label, (byPillar.get(label) ?? 0) + delta);
-  }
-  const entries = [...byPillar.entries()];
-  const bestGain = entries.filter(([, d]) => d >= 20).sort((a, b) => b[1] - a[1])[0];
-  const bestCut = entries.filter(([, d]) => d <= -20).sort((a, b) => a[1] - b[1])[0];
-
-  const parts: string[] = [];
-  if (bestGain) parts.push(`+${formatHours(bestGain[1])} en ${bestGain[0]}`);
-  if (bestCut) parts.push(`−${formatHours(Math.abs(bestCut[1]))} en ${bestCut[0]}`);
-
-  if (parts.length > 0) return parts.join(" · ");
-  return `Cubre aprox. el ${coveragePct(sol, activities)}% de tus metas`;
-}
-
-function curatePlans(solutions: ParetoSolution[], activities: Activity[]): CuratedPlan[] {
-  if (solutions.length === 0) return [];
-  if (solutions.length === 1) {
-    return [
-      {
-        key: "recommended",
-        tag: "Recomendado",
-        title: "Plan recomendado",
-        description: "Distribución ajustada a tus prioridades y tiempo disponible.",
-        highlight: `Cubre el ${coveragePct(solutions[0], activities)}% de tus metas`,
-        solution: solutions[0],
-        isReference: true,
-      },
-    ];
-  }
-
-  // Normalizar los 3 ejes [0..1] para encontrar perfiles realmente distintos
-  const mins = [0, 1, 2].map((ax) => Math.min(...solutions.map((s) => s.axis_scores[ax] ?? 0)));
-  const maxs = [0, 1, 2].map((ax) => Math.max(...solutions.map((s) => s.axis_scores[ax] ?? 0)));
-  const norm = solutions.map((s) =>
-    [0, 1, 2].map((ax) => {
-      const span = maxs[ax] - mins[ax];
-      return span > 1e-6 ? ((s.axis_scores[ax] ?? 0) - mins[ax]) / span : 1;
-    }),
-  );
-
-  const distToIdeal = (i: number) => {
-    const [a, b, c] = norm[i];
-    return Math.hypot(1 - a, 1 - b, 1 - c);
+function buildPlans(base: ParetoSolution | undefined, activities: Activity[]): CuratedPlan[] {
+  if (!base) return [];
+  const fixed = (a: Activity) => /dorm|comer/i.test(a.name);
+  const make = (pick: (a: Activity) => number) => {
+    const list = activities.filter((a) => String(a.id) in base.allocations);
+    const alloc: Record<string, number> = {};
+    for (const a of list)
+      alloc[String(a.id)] = Math.round(Math.min(pick(a), a.max_min_week) / 15) * 15;
+    let excess = Object.values(alloc).reduce((x, y) => x + y, 0) - 8400;
+    for (const a of [...list].sort((x, y) => x.priority - y.priority)) {
+      if (excess <= 0) break;
+      const cut = Math.max(0, Math.min(excess, alloc[String(a.id)] - a.min_min_week));
+      alloc[String(a.id)] -= cut;
+      excess -= cut;
+    }
+    return { ...base, allocations: alloc };
   };
-
-  // 1) Punto más equilibrado (rodilla cercana al ideal)
-  let balancedIdx = 0;
-  let bestDist = Infinity;
-  for (let i = 0; i < solutions.length; i++) {
-    const d = distToIdeal(i);
-    if (d < bestDist) {
-      bestDist = d;
-      balancedIdx = i;
-    }
-  }
-
-  const chosen: Array<{
-    idx: number;
-    key: string;
-    tag: string;
-    title: string;
-    description: string;
-    isReference: boolean;
-  }> = [
-    {
-      idx: balancedIdx,
-      key: "balanced",
-      tag: "Recomendado",
-      title: "Equilibrio total",
-      description: "Reparte tus horas sin descuidar metas, salud ni descanso.",
-      isReference: true,
-    },
+  const plans: CuratedPlan[] = [
+    { key: "balanced", tag: "Recomendado", title: "Tus metas", isReference: true,
+      description: "Las horas que tú pediste para cada actividad.",
+      highlight: "Sin inflar ninguna actividad",
+      solution: make((a) => a.target_min_week) },
+    { key: "focus", tag: "Enfoque", title: "Más avance", isReference: false,
+      description: "Un poco más en lo que marcaste como importante.",
+      highlight: "Más horas en prioridad alta",
+      solution: make((a) => !fixed(a) && a.priority >= 4
+        ? (a.target_min_week + a.max_min_week) / 2 : a.target_min_week) },
+    { key: "light", tag: "Ligero", title: "Semana tranquila", isReference: false,
+      description: "Menos carga sin bajar de tus mínimos.",
+      highlight: "Más tiempo libre",
+      solution: make((a) => fixed(a) ? a.target_min_week : (a.min_min_week + a.target_min_week) / 2) },
   ];
-
-  const isDistinctEnough = (idx: number, minShift = 45) =>
-    chosen.every((c) => c.idx !== idx && allocShiftMin(solutions[c.idx], solutions[idx]) >= minShift);
-
-  const bestForAxis = (ax: number) => {
-    let best = 0;
-    let bestScore = -Infinity;
-    for (let i = 0; i < solutions.length; i++) {
-      // Desempata prefiriendo mejor puntuación global en los otros ejes
-      const score = norm[i][ax] * 10 + (norm[i][0] + norm[i][1] + norm[i][2]);
-      if (score > bestScore) {
-        bestScore = score;
-        best = i;
-      }
-    }
-    return best;
-  };
-
-  const archetypes: Array<{
-    ax: number;
-    key: string;
-    tag: string;
-    title: string;
-    description: string;
-  }> = [
-    {
-      ax: 0,
-      key: "focus",
-      tag: "Productividad",
-      title: "Foco en metas y estudio",
-      description: "Maximiza tus proyectos, formación y actividades prioritarias.",
-    },
-    {
-      ax: 1,
-      key: "health",
-      tag: "Bienestar",
-      title: "Salud y descanso primero",
-      description: "Protege sueño, comida y ejercicio por encima de todo lo demás.",
-    },
-    {
-      ax: 2,
-      key: "life",
-      tag: "Tiempo libre",
-      title: "Más aire y vida personal",
-      description: "Gana margen para ocio, hobbies y salidas sin sobrecargarte.",
-    },
-  ];
-
-  for (const arch of archetypes) {
-    const idx = bestForAxis(arch.ax);
-    if (isDistinctEnough(idx, 45)) {
-      chosen.push({
-        idx,
-        key: arch.key,
-        tag: arch.tag,
-        title: arch.title,
-        description: arch.description,
-        isReference: false,
-      });
-    }
-  }
-
-  // 5ta opción opcional: solo si existe una combinación intermedia muy diferente (>= 90 min)
-  if (chosen.length < 5) {
-    let farIdx = -1;
-    let farScore = -1;
-    for (let i = 0; i < solutions.length; i++) {
-      if (!isDistinctEnough(i, 90)) continue;
-      const minNormDist = Math.min(
-        ...chosen.map((c) =>
-          Math.hypot(
-            norm[i][0] - norm[c.idx][0],
-            norm[i][1] - norm[c.idx][1],
-            norm[i][2] - norm[c.idx][2],
-          ),
-        ),
-      );
-      if (minNormDist > farScore) {
-        farScore = minNormDist;
-        farIdx = i;
-      }
-    }
-    if (farIdx >= 0 && farScore > 0.25) {
-      const [n0, n1, n2] = norm[farIdx];
-      let title = "Ritmo sostenible";
-      let description = "Combina avance constante con espacio para recuperarte.";
-      if (n0 >= n2 && n1 >= n2) {
-        title = "Foco con salud protegida";
-        description = "Sube tus metas manteniendo sueño y ejercicio intactos.";
-      } else if (n0 >= n1 && n2 >= n1) {
-        title = "Metas con respiro";
-        description = "Avanza en tus prioridades conservando espacio de ocio.";
-      } else {
-        title = "Descanso y disfrute";
-        description = "Prioriza recuperación física junto con vida social y hobbies.";
-      }
-      chosen.push({
-        idx: farIdx,
-        key: "blend",
-        tag: "Intermedio",
-        title,
-        description,
-        isReference: false,
-      });
-    }
-  }
-
-  const refSolution = solutions[balancedIdx];
-  return chosen.map((c) => ({
-    key: c.key,
-    tag: c.tag,
-    title: c.title,
-    description: c.description,
-    highlight: c.isReference
-      ? `Cubre el ${coveragePct(solutions[c.idx], activities)}% de tus metas semanales`
-      : buildDiffHighlight(solutions[c.idx], refSolution, activities),
-    solution: solutions[c.idx],
-    isReference: c.isReference,
-  }));
+  const seen = new Set<string>();
+  return plans.filter((p) => {
+    const k = JSON.stringify(p.solution.allocations);
+    return !seen.has(k) && seen.add(k);
+  });
 }
-
 
 export default function ParetoScreen() {
   const navigate = useNavigate();
@@ -305,7 +119,7 @@ export default function ParetoScreen() {
 
   const actById = useMemo(() => new Map(activities.map((a) => [a.id, a])), [activities]);
   const curatedPlans = useMemo(
-    () => curatePlans(result?.solutions ?? [], activities),
+    () => buildPlans(result?.solutions?.[0], activities),
     [result, activities],
   );
 

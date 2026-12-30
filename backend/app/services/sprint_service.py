@@ -13,6 +13,7 @@ from app.optimizer.types import ActivitySpec
 from app.services.habit_service import compute_energy_profile
 from app.services.ai_patch_service import (_blocked_from_events, _existing_events_from_sprint,
                                            _fixed_events_from_raw)
+from app.optimizer.greedy import greedy_blocks
 from app.services.plan_changes import carry_over, rebase_done
 
 
@@ -89,8 +90,12 @@ def generate_for_choice(
             fixed_events=_fixed_events_from_raw(events, start_date, timezone),
             energy_profile=energy_prof["scores"],
         )
-    except BlocksInfeasible as exc:
-        raise ChoiceError(exc.message)
+    except BlocksInfeasible:
+        blocks, missed = greedy_blocks(
+            specs, allocations, start_date,
+            blocked_intervals + [(e["start_min"], e["end_min"])
+                                 for e in _fixed_events_from_raw(events, start_date, timezone)])
+        result = {"blocks": blocks, "deliverables": [], "energy_relaxed": True, "trimmed_pct": missed}
     choice["energy_relaxed"] = bool(result["energy_relaxed"])
     choice["energy_alignment_pct"] = int(result.get("energy_alignment_pct", 100))
     choice["peak_stage"] = result.get("peak_stage", "morning")
