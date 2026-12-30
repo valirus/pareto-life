@@ -1,58 +1,110 @@
-# pareto-life
+# pareto·life
 
-Aplicación web multiusuario para optimización matemática del tiempo en horizontes de **2 semanas (14 días = 20,160 min)** con frontera de Pareto, re-optimización ante imprevistos (diff Plan A vs Plan B), entregables flexibles, exportación `.ics` y asistente IA `ConstraintPatch`.
+**Planificador de tiempo que arma un horario realista de dos semanas y lo reajusta cuando surge un imprevisto.**
 
-El LLM **nunca calcula horas**: los solvers deterministas en Python (OR-Tools CP-SAT, SciPy HiGHS y NSGA-II) generan la frontera de Pareto, el calendario de 14 días y los sacrificios.
+![Python](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)
+![FastAPI](https://img.shields.io/badge/FastAPI-009688?logo=fastapi&logoColor=white)
+![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-Neon-4169E1?logo=postgresql&logoColor=white)
 
-## Stack
+## El problema
 
-- **Backend (`backend/`):** Python 3.12+, FastAPI, SQLAlchemy 2, Alembic, Pydantic v2, PyJWT, argon2-cffi, OR-Tools, SciPy, NumPy, `icalendar`, `psycopg[binary]`.
-- **Frontend (`frontend/`):** React 19, TypeScript, Vite 6, React Router 7, Recharts 2.
-- **BD dual:** SQLite local (`data/app.db`) y PostgreSQL en producción (`postgres://` y `postgresql://` se normalizan a `postgresql+psycopg://`).
+Repartir la semana entre estudio, descanso, proyectos y tiempo personal implica renunciar a algo. pareto·life muestra esas renuncias: propone planes distintos, genera el calendario y compara qué cambia cuando ocurre un imprevisto.
 
-## Desarrollo local
+## Funciones
 
-Desde la raíz del repo:
+- **Planes para elegir:** opciones calculadas sobre una frontera de Pareto según tus prioridades.
+- **Calendario de 14 días:** mueve, alarga o quita actividades; lo que choca se desplaza.
+- **Plan B:** reporta un imprevisto y revisa qué se sacrifica.
+- **Asistente:** pide cambios en lenguaje natural y confírmalos antes de aplicarlos.
+- **Aprendizaje de energía:** registros rápidos que ajustan cuándo conviene cada tarea.
+- **Exportación:** calendario `.ics` para Google Calendar, Outlook o Apple Calendar.
 
-- Copia `.env.example` a `.env`. Si no vas a configurar API key, cambia `AI_PROVIDER=gemini` a `AI_PROVIDER=offline`.
-- **Backend** (entra primero a `backend/`):
-  - `cd backend && python3.12 -m venv .venv && source .venv/bin/activate`
-  - `pip install -e ".[dev]"`
-  - `alembic upgrade head`
-  - `uvicorn app.main:app --reload --port 8000`
-- **Frontend** (entra a `frontend/`):
-  - `cd frontend && npm ci && npm run dev`
+## Decisión de diseño principal
+
+El modelo de lenguaje **no calcula horarios**. Traduce el pedido a cambios estructurados y validados; los cálculos los hacen algoritmos en Python.
+
+```mermaid
+flowchart LR
+    U[Persona] --> W[React + TypeScript]
+    W --> A[API FastAPI]
+    A --> L[Gemini u otro modo de IA]
+    L -->|cambios validados| A
+    A --> O[Optimizadores: OR-Tools, SciPy, NSGA-II]
+    A --> D[(PostgreSQL / SQLite)]
+```
+
+## Tecnologías
+
+| Capa | Herramientas |
+| --- | --- |
+| Frontend | React 19, TypeScript, Vite, React Router |
+| Backend | Python 3.12, FastAPI, SQLAlchemy 2, Alembic, Pydantic 2 |
+| Optimización | OR-Tools CP-SAT, SciPy HiGHS, NSGA-II |
+| IA | Gemini, con modo sin conexión como respaldo |
+| Seguridad | JWT, Argon2, datos aislados por usuario |
+| Despliegue | Docker, Render, Neon |
+
+## Ejecutar en local
+
+Requisitos: Python 3.12 o superior y Node.js.
+
+```bash
+git clone https://github.com/valirus/pareto-life.git
+cd pareto-life
+cp .env.example .env   # usa AI_PROVIDER=offline si no tienes clave
+```
+
+Backend:
+
+```bash
+cd backend
+python3 -m venv .venv && source .venv/bin/activate
+pip install -e ".[dev]"
+alembic upgrade head
+uvicorn app.main:app --reload --port 8000
+```
+
+Frontend, en otra terminal:
+
+```bash
+cd frontend
+npm ci
+npm run dev
+```
+
+Abre <http://localhost:5173>.
 
 ## Variables de entorno
 
 | Variable | Uso |
 | --- | --- |
 | `APP_ENV` | `development`, `test` o `production` |
-| `DATABASE_URL` | `sqlite:///./data/app.db` en local o URL PostgreSQL en producción |
-| `SECRET_KEY` | Obligatoria (mínimo 32 caracteres) cuando `APP_ENV=production` |
-| `CORS_ORIGINS` | Orígenes permitidos separados por comas (sin `/` final) |
-| `AI_PROVIDER` | `offline` (default runtime), `gemini`, `nvidia`, `inferway` o `groq` |
-| `GEMINI_API_KEY` / `NVIDIA_API_KEY` / `INFERWAY_API_KEY` / `GROQ_API_KEY` | Opcionales según el proveedor |
-| `VITE_API_URL` | URL base del backend al compilar el frontend (vacío en dev con proxy Vite) |
+| `DATABASE_URL` | SQLite en local o PostgreSQL en producción |
+| `SECRET_KEY` | Obligatoria en producción, mínimo 32 caracteres |
+| `CORS_ORIGINS` | URL del frontend, sin `/` final |
+| `AI_PROVIDER` | `gemini`, `offline`, `nvidia`, `inferway` o `groq` |
+| `GEMINI_API_KEY` | Clave de Gemini |
+| `VITE_API_URL` | URL de la API al compilar el frontend |
 
-## Verificación
+## Pruebas
 
-- `cd backend && .venv/bin/python -m pytest -q` (44/44 OK)
-- `cd frontend && npx tsc --noEmit && npm run build`
-- `node scripts/verify_e2e.mjs` (46/46 OK, 0 errores de consola y 0 overflow en 1440x900 y 390x844)
+```bash
+cd backend && APP_ENV=test python -m pytest -q
+cd frontend && npm run build
+```
 
-## Deploy gratis ($0)
+## Despliegue
 
-1. Crea un repo vacío en GitHub y sube `main` (`git remote add origin ... && git push -u origin main`).
-2. En Render crea un **Blueprint** apuntando al repo (`render.yaml`):
-   - `pareto-life-api` (Docker, `./Dockerfile`, `/health`, `APP_ENV=production`, `AI_PROVIDER=offline`, `SECRET_KEY` autogenerada).
-   - `pareto-life-db` (PostgreSQL gratuito).
-   - `pareto-life-web` (Static Site, `frontend/dist`, rewrite SPA).
-3. Completa sin `/` final:
-   - `CORS_ORIGINS` en `pareto-life-api` con la URL del frontend.
-   - `VITE_API_URL` en `pareto-life-web` con la URL del backend y relanza el build.
+El archivo `render.yaml` define la API (Docker) y el sitio estático. La base de datos se crea en Neon y se conecta mediante `DATABASE_URL`. Las claves se configuran en el panel de Render, nunca en el repositorio.
 
-## Seguridad
+## Limitaciones y próximos pasos
 
-- No subas `.env`, `*.db` ni API keys (protegidos por `.gitignore` y `.dockerignore`).
-- Todas las consultas de datos filtran por `current_user.id`.
+- Recuperación de contraseña.
+- Aviso de privacidad. Con un proveedor de IA externo, los mensajes del asistente se envían a ese servicio.
+- Pruebas de usabilidad con personas nuevas.
+
+## Autor
+
+**Valentino Gamboa** · Sistemas de Información, UTEC (Perú) · [@valirus](https://github.com/valirus)
