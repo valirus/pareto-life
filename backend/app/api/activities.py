@@ -182,6 +182,14 @@ def update_activity(
         raise HTTPException(status_code=422, detail="Bands must satisfy min <= target <= max")
     if merged["chunk_min"] > merged["chunk_max"]:
         raise HTTPException(status_code=422, detail="chunk_min must be <= chunk_max")
+    if data.get("target_min_week", act.target_min_week) != act.target_min_week:
+        from app.models.sprint import Sprint
+        plan = db.scalar(select(Sprint).where(Sprint.user_id == user.id, Sprint.pareto_choice_json.is_not(None))
+                         .order_by(Sprint.created_at.desc(), Sprint.id.desc()).limit(1))
+        if plan is not None:
+            choice = dict(plan.pareto_choice_json)
+            choice["allocations"] = {**choice.get("allocations", {}), str(act.id): data["target_min_week"]}
+            plan.pareto_choice_json = choice
     for k, v in data.items():
         setattr(act, k, v)
     try:

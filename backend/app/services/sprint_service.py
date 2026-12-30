@@ -1,6 +1,8 @@
 from datetime import date
 from typing import Any
 
+from sqlalchemy import select
+
 from sqlalchemy.orm import Session
 
 from app.api.optimize import load_user_capacity, load_user_specs
@@ -9,6 +11,9 @@ from app.optimizer.blocks import BlocksInfeasible, generate_blocks
 from app.optimizer.capacity import Capacity
 from app.optimizer.types import ActivitySpec
 from app.services.habit_service import compute_energy_profile
+from app.services.ai_patch_service import (_blocked_from_events, _existing_events_from_sprint,
+                                           _fixed_events_from_raw)
+from app.services.plan_changes import carry_over, rebase_done
 
 
 class ChoiceError(ValueError):
@@ -69,6 +74,10 @@ def generate_for_choice(
     choice = normalize_choice(specs, capacity, pareto_solution)
     allocations = {int(k): int(v) for k, v in choice["allocations"].items()}
     energy_prof = compute_energy_profile(db, user_id)
+    prev = db.scalar(select(Sprint).where(Sprint.user_id == user_id, Sprint.blocks_json.is_not(None))
+                     .order_by(Sprint.created_at.desc(), Sprint.id.desc()).limit(1))
+    events = _existing_events_from_sprint(prev)
+    blocked_intervals = list(blocked_intervals or []) + _blocked_from_events(events, start_date, timezone)
     try:
         result = generate_blocks(
             specs,
@@ -77,6 +86,7 @@ def generate_for_choice(
             start_date,
             timezone=timezone,
             blocked_intervals=blocked_intervals,
+            fixed_events=_fixed_events_from_raw(events, start_date, timezone),
             energy_profile=energy_prof["scores"],
         )
     except BlocksInfeasible as exc:
@@ -85,6 +95,10 @@ def generate_for_choice(
     choice["energy_alignment_pct"] = int(result.get("energy_alignment_pct", 100))
     choice["peak_stage"] = result.get("peak_stage", "morning")
     choice["trimmed_pct"] = result["trimmed_pct"]
+    choice["urgent_events"] = events
+    if prev is not None:
+        done = rebase_done(prev.blocks_json, (start_date - prev.start_date).days)
+        result["blocks"] = carry_over(done, result["blocks"], 0)
     return choice, result["blocks"], result["deliverables"]
 
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from datetime import date, datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -154,6 +155,16 @@ def format_user_prompt(
     return "\n".join(lines)
 
 
+def _offline(message, *args, **kwargs):
+    reply, patch = build_offline_reply(message, *args, **kwargs)
+    m = message.strip().lower()
+    if patch and any(o.op.value == "add_urgent_event" for o in patch.ops) and (
+        "?" in m or re.match(r"(no|ya|qu[eé]|c[oó]mo|cu[aá]ndo)\b", m)
+    ):
+        return "Ahora no puedo responder eso, así que no propuse cambios. Inténtalo en un momento.", None
+    return reply, patch
+
+
 def run_chat(
     message: str,
     activities: list[dict[str, Any]],
@@ -165,7 +176,7 @@ def run_chat(
 ) -> tuple[str, ConstraintPatch | None, str]:
     active = resolve_active_provider()
     if active == "offline":
-        reply, patch = build_offline_reply(
+        reply, patch = _offline(
             message,
             activities,
             base_date=sprint_start,
@@ -212,7 +223,7 @@ def run_chat(
     except Exception as exc:
         logger.warning("AI provider %s falló, cayendo a offline: %s", active, exc)
 
-    reply, patch = build_offline_reply(
+    reply, patch = _offline(
         message,
         activities,
         base_date=sprint_start,

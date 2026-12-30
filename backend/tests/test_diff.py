@@ -105,9 +105,9 @@ def test_reoptimize_endpoint_plan_b_diff_and_isolation(client, auth_headers):
     seed_by_name = {
         "Dormir": 3470,
         "Comer": 665,
-        "Predicación": 1800,
-        "Congregación": 690,
-        "Estudio con Jeyson": 330,
+        "Voluntariado": 1800,
+        "Reunión semanal": 690,
+        "Estudio en grupo": 330,
         "Estudio B.": 700,
         "Estudio P.": 115,
         "Hobby Guitarra": 300,
@@ -153,7 +153,7 @@ def test_reoptimize_endpoint_plan_b_diff_and_isolation(client, auth_headers):
     assert by_name["Ocio"]["plan_b_min"] == 360
     assert by_name["Estudio P."]["plan_b_min"] == 90
     assert by_name["Dormir"]["plan_a_min"] == 3470
-    assert by_name["Congregación"]["plan_a_min"] == 690
+    assert by_name["Reunión semanal"]["plan_a_min"] == 690
     assert by_name["Dormir"]["delta_min"] == 0
     assert abs(body["utility_loss_total"] - 73.36) < 1e-9
 

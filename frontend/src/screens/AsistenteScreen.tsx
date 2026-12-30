@@ -120,11 +120,15 @@ export default function AsistenteScreen() {
       ]);
       if (response.patch_id) {
         // Vista previa automática: ver qué cambia antes de aplicar
+        try {
         const simulation = await apiRequest<SimulateResponse>(
           `/api/ai/patches/${response.patch_id}/simulate`,
           { method: "POST" },
         );
         updateMessage(replyId, (m) => ({ ...m, simulation }));
+        } catch (err) {
+          updateMessage(replyId, (m) => ({ ...m, error: errorMessage(err) }));
+        }
       }
     } catch (err) {
       setMessages((prev) => [
@@ -257,9 +261,7 @@ export default function AsistenteScreen() {
                   className="btn btn--primary"
                   disabled={
                     (item.busy !== null && item.busy !== undefined) ||
-                    (item.simulation !== null &&
-                      item.simulation !== undefined &&
-                      !item.simulation.feasible)
+                    !item.simulation?.feasible
                   }
                   onClick={() => updateMessage(item.id, (m) => ({ ...m, confirming: true }))}
                 >

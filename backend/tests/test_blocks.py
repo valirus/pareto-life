@@ -107,14 +107,14 @@ def test_blocks_constraints_windows_energy_and_deliverables():
         days = {b["day"] for b in by_name[d["activity"]] if start_d <= b["day"] < end_d}
         assert len(days) >= d["target_days"]
         assert d["target_days"] <= 5
-    # Estudio P (n=4 -> 2 days/week), Hobby Basket (n=5 -> 2 days/week), Predicación (5)
+    # Estudio P (n=4 -> 2 days/week), Hobby Basket (n=5 -> 2 days/week), Voluntariado (5)
     td = {d["activity"]: d["target_days"] for d in deliverables}
     assert td["Estudio P."] == 2
     assert td["Hobby Basket"] == 2
-    assert td["Predicación"] == 5
+    assert td["Voluntariado"] == 5
 
-    # 4) Congregación fixed_preferred is preferred, not forced into Sunday 09-12
-    cong = by_name["Congregación"]
+    # 4) Reunión semanal fixed_preferred is preferred, not forced into Sunday 09-12
+    cong = by_name["Reunión semanal"]
     total_cong = sum(b["end_min"] - b["start_min"] for b in cong)
     assert total_cong == 2 * ALLOC[4]
     outside = [

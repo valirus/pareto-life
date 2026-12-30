@@ -49,7 +49,7 @@ PROMPTS = [
     "No puedo con Hobby Guitarra, quiero reducirla",
     "Quita Ocio por ahora",
     "Olvidé un trámite urgente mañana de 10 a 12",
-    "Prioriza Predicación",
+    "Prioriza Voluntariado",
 ]
 
 

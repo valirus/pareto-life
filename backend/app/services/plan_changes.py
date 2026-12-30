@@ -18,11 +18,21 @@ def preferred_tod(blocks):
 def carry_over(old, new, today):
     if not old or today >= 14:
         return new
-    past = [b for b in old or [] if b["day"] < today]
-    done = {(b["name"], b["day"]) for b in old or [] if b.get("done")}
-    rest = [{**b, "done": True} if (b["name"], b["day"]) in done else b
-            for b in new if b["day"] >= today]
-    return sorted(past + rest, key=lambda b: b["start_min"])
+    keep = [b for b in old if b["day"] < today or b.get("done")]
+    rest = [b for b in new if b["day"] >= today]
+    for k in keep:
+        same = [b for b in rest if b["name"] == k["name"] and b["day"] == k["day"]]
+        if same:
+            rest.remove(min(same, key=lambda b: abs(b["start_min"] - k["start_min"])))
+    rest = [b for b in rest if b["activity_id"] <= 0 or not any(
+        b["start_min"] < k["end_min"] and k["start_min"] < b["end_min"] for k in keep)]
+    return sorted(keep + rest, key=lambda b: b["start_min"])
+
+
+def rebase_done(blocks, delta):
+    return [{**b, "day": b["day"] - delta, "start_min": b["start_min"] - delta * 1440,
+             "end_min": b["end_min"] - delta * 1440}
+            for b in blocks or [] if b.get("done") and 0 <= b["day"] - delta < 14]
 
 
 def describe_changes(old, new, start: date, today=0, limit=14):

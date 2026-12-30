@@ -166,7 +166,9 @@ def reoptimize_sprint(
         raise CrisisError(
             f"No se pudo recalcular el horario con {new_u} min disponibles (estado {status})."
         )
-    alloc_b = {spec.id: int(x_vec[i]) for i, spec in enumerate(specs)}
+    prior = {int(k): int(v) for k, v in raw_alloc_a.items()}
+    alloc_b = {s.id: min(int(x_vec[i]), prior.get(s.id, int(x_vec[i]))) for i, s in enumerate(specs)}
+    x_vec = [alloc_b[s.id] for s in specs]
 
     warnings: list[dict] = []
     for spec in specs:
@@ -186,6 +188,13 @@ def reoptimize_sprint(
                 }
             )
 
+    from app.services.ai_patch_service import (_blocked_from_events, _existing_events_from_sprint,
+                                               _fixed_events_from_raw)
+    from app.services.plan_changes import carry_over
+    events = _existing_events_from_sprint(sprint)
+    blocked = _merge(blocked + _blocked_from_events(events, sprint.start_date, sprint.timezone))
+    fixed_events += _fixed_events_from_raw(events, sprint.start_date, sprint.timezone)
+
     energy_prof = compute_energy_profile(db, sprint.user_id)
     try:
         result = generate_blocks(
@@ -200,6 +209,9 @@ def reoptimize_sprint(
         )
     except BlocksInfeasible as exc:
         raise CrisisError(exc.message) from exc
+
+    today = max(0, (datetime.now(ZoneInfo(sprint.timezone)).date() - sprint.start_date).days)
+    result["blocks"] = carry_over(sprint.blocks_json, result["blocks"], today)
 
     alloc_a: dict[int, int] = {}
     for key, value in raw_alloc_a.items():
@@ -221,6 +233,7 @@ def reoptimize_sprint(
         "lost_waking_min": lost_waking,
         "delta_weekly_min": delta_weekly,
         "new_capacity_min": new_u,
+        "urgent_events": events + ([payload.urgent_event.model_dump()] if payload.urgent_event else []),
     }
     plan_b = Sprint(
         user_id=sprint.user_id,

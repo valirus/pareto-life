@@ -7,9 +7,9 @@
   "activities": [
     {"name": "Dormir", "pillar": "Salud", "target_min_week": 3470, "min_min_week": 2940, "max_min_week": 3780, "priority": 5, "kind": "anchor_daily", "energy": "rest", "chunk_min": 420, "chunk_max": 510},
     {"name": "Comer", "pillar": "Salud", "target_min_week": 665, "min_min_week": 525, "max_min_week": 840, "priority": 5, "kind": "anchor_daily", "energy": "low", "chunk_min": 25, "chunk_max": 45},
-    {"name": "Predicación", "pillar": "Propósito", "target_min_week": 1800, "min_min_week": 900, "max_min_week": 2100, "priority": 5, "kind": "flexible_deliverable", "energy": "high", "chunk_min": 90, "chunk_max": 240},
-    {"name": "Congregación", "pillar": "Propósito", "target_min_week": 690, "min_min_week": 540, "max_min_week": 780, "priority": 5, "kind": "fixed_preferred", "energy": "medium", "chunk_min": 90, "chunk_max": 180},
-    {"name": "Estudio con Jeyson", "pillar": "Propósito", "target_min_week": 330, "min_min_week": 240, "max_min_week": 420, "priority": 4, "kind": "fixed_preferred", "energy": "medium", "chunk_min": 60, "chunk_max": 120},
+    {"name": "Voluntariado", "pillar": "Propósito", "target_min_week": 1800, "min_min_week": 900, "max_min_week": 2100, "priority": 5, "kind": "flexible_deliverable", "energy": "high", "chunk_min": 90, "chunk_max": 240},
+    {"name": "Reunión semanal", "pillar": "Propósito", "target_min_week": 690, "min_min_week": 540, "max_min_week": 780, "priority": 5, "kind": "fixed_preferred", "energy": "medium", "chunk_min": 90, "chunk_max": 180},
+    {"name": "Estudio en grupo", "pillar": "Propósito", "target_min_week": 330, "min_min_week": 240, "max_min_week": 420, "priority": 4, "kind": "fixed_preferred", "energy": "medium", "chunk_min": 60, "chunk_max": 120},
     {"name": "Estudio B.", "pillar": "Formación", "target_min_week": 700, "min_min_week": 360, "max_min_week": 900, "priority": 4, "kind": "flexible_deliverable", "energy": "high", "chunk_min": 45, "chunk_max": 120},
     {"name": "Estudio P.", "pillar": "Formación", "target_min_week": 180, "min_min_week": 90, "max_min_week": 300, "priority": 3, "kind": "flexible_deliverable", "energy": "high", "chunk_min": 30, "chunk_max": 90},
     {"name": "Hobby Guitarra", "pillar": "Hobbies", "target_min_week": 420, "min_min_week": 180, "max_min_week": 600, "priority": 3, "kind": "flexible_deliverable", "energy": "medium", "chunk_min": 30, "chunk_max": 90},

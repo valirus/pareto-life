@@ -78,6 +78,20 @@ function buildBounds(rawH: number, isDaily: boolean, name: string, prevChunkMin?
   };
 }
 
+function classBody(days: number[], from: string, to: string, had: boolean) {
+  const m = (v: string) => Number(v.slice(0, 2)) * 60 + Number(v.slice(3, 5));
+  const len = m(to) - m(from);
+  if (!days.length || !(len > 0))
+    return had ? { fixed_slots: null, kind: "flexible_deliverable" as const } : {};
+  const total = days.length * len;
+  return {
+    kind: "fixed_preferred" as const,
+    fixed_slots: days.map((dow) => ({ dow, start: from, end: to, exact: true })),
+    target_min_week: total, min_min_week: total, max_min_week: total,
+    chunk_min: len, chunk_max: len,
+  };
+}
+
 function ActivityCard({
   activity,
   pillars,
@@ -107,6 +121,10 @@ function ActivityCard({
   const [deleting, setDeleting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
+  const exact = (activity.fixed_slots ?? []).filter((s) => s.exact);
+  const [days, setDays] = useState<number[]>(exact.map((s) => Number(s.dow)));
+  const [from, setFrom] = useState(String(exact[0]?.start ?? "08:00"));
+  const [to, setTo] = useState(String(exact[0]?.end ?? "10:00"));
   const editIsDaily = kind === "anchor_daily";
   const pillar = pillars.find((p) => p.id === activity.pillar_id);
   const dailyHours = round1(activity.target_min_week / 60 / 7);
@@ -168,6 +186,7 @@ function ActivityCard({
           priority,
           energy,
           ...bounds,
+          ...classBody(days, from, to, exact.length > 0),
         },
       });
       onUpdated(updated);
@@ -314,6 +333,21 @@ function ActivityCard({
             </div>
           </div>
 
+          <div className="field">
+            <label>¿Clase o compromiso fijo? Marca los días</label>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"].map((d, i) => (
+                <button key={d} type="button" aria-pressed={days.includes(i)}
+                  className={`btn btn--sm${days.includes(i) ? " btn--primary" : ""}`}
+                  onClick={() => setDays(days.includes(i) ? days.filter((x) => x !== i) : [...days, i])}>
+                  {d}
+                </button>
+              ))}
+              <input type="time" aria-label="Desde" style={{ width: 120 }} value={from} onChange={(e) => setFrom(e.target.value)} />
+              <input type="time" aria-label="Hasta" style={{ width: 120 }} value={to} onChange={(e) => setTo(e.target.value)} />
+            </div>
+          </div>
+
           <div className="advanced-toggle">
             <button
               type="button"
@@ -425,6 +459,7 @@ export default function ObjetivosScreen() {
   const bufferHoursApprox = round1(bufferMin / 60);
 
   const handleAutoOrganize = async () => {
+    if (!window.confirm("Esto cambiará áreas, tipos, límites y traslados de tus actividades. ¿Continuar?")) return;
     setOrganizing(true);
     setOrgNotice(null);
     setError(null);

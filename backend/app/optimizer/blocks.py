@@ -434,7 +434,7 @@ def _schedule_times(
 
         if spec.kind == "fixed_preferred":
             slots = list(spec.fixed_slots or [])
-            if not slots and spec.name.strip().lower() in {"congregación", "congregacion"}:
+            if not slots and spec.name.strip().lower() in {"reunión semanal", "reunion semanal"}:
                 slots = [{"dow": 6, "start": "09:00", "end": "12:00"}]
             slot_bools = []
             weekday = (start_date.weekday() + day) % 7
@@ -485,6 +485,31 @@ def _schedule_times(
 
 
 def generate_blocks(specs, allocations, capacity, start_date, **kwargs) -> dict:
+    classes = [s for s in specs if s.fixed_slots and s.fixed_slots[0].get("exact")]
+    rows = []
+    for s in classes:
+        for x in s.fixed_slots:
+            for d in range(14):
+                if (start_date.weekday() + d) % 7 == int(x["dow"]):
+                    a, b = _parse_min(x["start"]), _parse_min(x["end"])
+                    rows.append({"activity_id": s.id, "name": s.name, "day": d, "start_min": d * 1440 + a,
+                                 "end_min": d * 1440 + b, "energy": s.energy,
+                                 "stage": _stage_for_minute(a), "is_urgent": True})
+    if rows:
+        merged = []
+        for a, b in sorted(list(kwargs.get("blocked_intervals") or []) + [(r["start_min"], r["end_min"]) for r in rows]):
+            if merged and a <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+            else:
+                merged.append((a, b))
+        kwargs["blocked_intervals"] = merged
+        specs = [s for s in specs if s not in classes]
+    result = _generate_trimmed(specs, allocations, capacity, start_date, **kwargs)
+    result["blocks"] = sorted(result["blocks"] + rows, key=lambda r: r["start_min"])
+    return result
+
+
+def _generate_trimmed(specs, allocations, capacity, start_date, **kwargs) -> dict:
     error = None
     for factor in (1.0, 0.9, 0.8, 0.65, 0.5):
         trial = {

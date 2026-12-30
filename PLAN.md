@@ -385,7 +385,7 @@ Por bloque \(b = 1..n_i\): enteros \(s_{ib}\) (inicio, minuto del sprint), \(d_{
 3. **Sin solapes:** `model.add_no_overlap(intervals)` global (todas las actividades).
 4. **Ventanas:** Dormir (`anchor_daily`, energy `rest`): inicio ∈ [21:00, 23:00], fin ≤ 07:30;
    Comer: bloques dentro de {07:00–09:30, 12:30–14:30, 19:00–21:00};
-   `fixed_preferred`: `fixed_slots` JSON del usuario o default (Congregación: dom 09:00–12:00).
+   `fixed_preferred`: `fixed_slots` JSON del usuario o default (Reunión semanal: dom 09:00–12:00).
 5. **Energía** (TOD según inicio): `high` → mañana/tarde; `low` → tarde/noche;
    `rest` → noche; `medium` → libre.
 6. **Saturación diaria:** \(\sum\) duraciones que tocan el día \(d\) \(\le U_d\)

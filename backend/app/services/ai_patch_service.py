@@ -400,6 +400,9 @@ def _allocations_from_sprint(sprint: Sprint | None) -> dict[int, int]:
     return out
 
 
+_PREVIEWS = {}
+
+
 def _keep_allocations(specs, prev, patch, limit):
     """Solo cambian las horas que pediste; si no cabe, cede lo menos importante."""
     touched = {o.activity for o in patch.ops if o.op == PatchOpType.set_band}
@@ -421,7 +424,8 @@ def simulate_patch(db: Session, user_id: int, patch_id: int) -> dict[str, Any]:
     base = _base_sprint_for_simulate(db, user_id, msg)
     shift = next((o for o in patch.ops if o.op == PatchOpType.shift_schedule), None)
     if shift is not None and base is not None and base.blocks_json:
-        moved = shift_blocks(base.blocks_json, shift.value["minutes"])
+        moved = carry_over(base.blocks_json, shift_blocks(base.blocks_json, shift.value["minutes"]),
+                           max(0, (_today_in_tz(base.timezone) - base.start_date).days))
         msg.patch_status = "simulated"
         db.commit()
         return {"diff_preview": [], "feasible": True, "plan_b_summary": {
@@ -495,6 +499,7 @@ def simulate_patch(db: Session, user_id: int, patch_id: int) -> dict[str, Any]:
             preferred_tod=preferred_tod(base.blocks_json if base else None),
             energy_profile=compute_energy_profile(db, user_id)["scores"],
         )
+        _PREVIEWS[patch_id] = result
         energy_relaxed = bool(result["energy_relaxed"])
         preview_blocks = result["blocks"]
         same = base is not None and base.start_date == start_date
@@ -658,7 +663,8 @@ def apply_patch(db: Session, user_id: int, patch_id: int, confirm: bool) -> int:
             timezone=source.timezone,
             status="active",
             pareto_choice_json=source.pareto_choice_json,
-            blocks_json=shift_blocks(source.blocks_json, shift.value["minutes"]),
+            blocks_json=carry_over(source.blocks_json, shift_blocks(source.blocks_json, shift.value["minutes"]),
+                                   max(0, (_today_in_tz(source.timezone) - source.start_date).days)),
             deliverables_json=source.deliverables_json,
             parent_sprint_id=source.id,
             label="IA",
@@ -689,7 +695,7 @@ def apply_patch(db: Session, user_id: int, patch_id: int, confirm: bool) -> int:
             raise PatchApplyError("No cabe: baja horas de alguna actividad")
         x_vec = [alloc[s.id] for s in specs]
         try:
-            result = generate_blocks(
+            result = _PREVIEWS.pop(patch_id, None) or generate_blocks(
                 specs,
                 alloc,
                 capacity,
@@ -710,6 +716,11 @@ def apply_patch(db: Session, user_id: int, patch_id: int, confirm: bool) -> int:
                     for d in source.deliverables_json or []}
             for d in result["deliverables"]:
                 d["done_min"] = done.get((d["activity_id"], d["week"]), 0)
+        ids = {s.name: s.id for s in specs}
+        for row in result["blocks"] + result["deliverables"]:
+            name = row.get("name") or row.get("activity")
+            if row.get("activity_id", 0) > 0 and name in ids:
+                row["activity_id"] = ids[name]
         groups = partition_axes(specs)
         axis_scores = score_axes(specs, groups, x_vec)
         choice = {
