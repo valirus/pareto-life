@@ -227,7 +227,7 @@ export default function AsistenteScreen() {
       <div className="msg__meta">
         <span className="msg__author">Asistente</span>
       </div>
-      <p className="msg__content">{item.content}</p>
+      <p className="msg__content" style={{ whiteSpace: "pre-line" }}>{item.content}</p>
       {item.error && (
         <div className="notice notice--error" role="alert" style={{ marginTop: "var(--space-3)" }}>
           {item.error}
@@ -370,7 +370,7 @@ export default function AsistenteScreen() {
               <div className="msg__meta">
                 <span className="msg__author">Tú</span>
               </div>
-              <p className="msg__content">{item.content}</p>
+              <p className="msg__content" style={{ whiteSpace: "pre-line" }}>{item.content}</p>
             </div>
           ) : (
             renderAssistantMessage(item)

@@ -2,35 +2,44 @@ import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react
 import { Link } from "react-router-dom";
 
 import { apiRequest, errorMessage } from "../api/client";
-import type { Activity, ActivityPayload, EnergyLevel, Overhead, Pillar } from "../api/types";
+import type { Activity, ActivityKind, EnergyLevel, Overhead, Pillar } from "../api/types";
 import InfoBubble from "../components/InfoBubble";
+import { formatHours } from "../lib/format";
 
-const MOMENT_OPTIONS: { value: EnergyLevel; label: string }[] = [
-  { value: "high", label: "Alta (tu pico de foco)" },
-  { value: "medium", label: "Media (normal)" },
-  { value: "low", label: "Baja (horas livianas)" },
-  { value: "rest", label: "Descanso" },
+const WEEK_MINUTES = 168 * 60;
+
+const TEMPLATES: {
+  label: string;
+  name: string;
+  kind: ActivityKind;
+  hours: number;
+  priority: number;
+  energy: EnergyLevel;
+}[] = [
+  { label: "Estudio", name: "Estudio", kind: "flexible_deliverable", hours: 6, priority: 4, energy: "high" },
+  { label: "Clases / Trabajo", name: "Clases", kind: "fixed_preferred", hours: 12, priority: 5, energy: "high" },
+  { label: "Ejercicio", name: "Ejercicio", kind: "flexible_deliverable", hours: 4, priority: 4, energy: "medium" },
+  { label: "Hobby", name: "Hobby", kind: "flexible_bucket", hours: 3, priority: 2, energy: "low" },
+  { label: "Rutina diaria", name: "Rutina diaria", kind: "anchor_daily", hours: 1, priority: 5, energy: "medium" },
 ];
 
-const PILLAR_COLORS = ["#7A2E1C", "#34506B", "#3C6B4A", "#8A6116", "#5C5A6E", "#9C5A33"];
+const PRIORITY_META: Record<number, { label: string; short: string }> = {
+  5: { label: "5 · Clave", short: "Clave" },
+  4: { label: "4 · Alta", short: "Alta" },
+  3: { label: "3 · Media", short: "Media" },
+  2: { label: "2 · Baja", short: "Baja" },
+  1: { label: "1 · Opcional", short: "Opcional" },
+};
 
-function minToHoursStr(min: number): string {
-  const h = Math.round((min / 60) * 10) / 10;
-  return Number.isInteger(h) ? String(h) : h.toFixed(1);
+function round1(n: number): number {
+  return Math.round(n * 10) / 10;
 }
 
-function hoursStrToMin(raw: string): number | null {
-  const n = Number(raw.replace(",", "."));
-  if (!Number.isFinite(n) || n <= 0 || n > 168) return null;
-  return Math.max(5, Math.round((n * 60) / 5) * 5);
+function isDailyActivity(a: Activity): boolean {
+  return a.kind === "anchor_daily";
 }
 
-function formatHours(min: number): string {
-  const h = min / 60;
-  return `${Number.isInteger(h) ? h : h.toFixed(1)} h`;
-}
-
-function ActivityRow({
+function ActivityCard({
   activity,
   pillars,
   onUpdated,
@@ -38,469 +47,674 @@ function ActivityRow({
 }: {
   activity: Activity;
   pillars: Pillar[];
-  onUpdated: (updated: Activity) => void;
+  onUpdated: (a: Activity) => void;
   onDeleted: (id: number) => void;
 }) {
+  const daily = isDailyActivity(activity);
+  const [editing, setEditing] = useState(false);
   const [name, setName] = useState(activity.name);
-  const [pillarId, setPillarId] = useState(String(activity.pillar_id));
-  const [hours, setHours] = useState(() => minToHoursStr(activity.target_min_week));
-  const [priority, setPriority] = useState(String(activity.priority));
+  const [pillarId, setPillarId] = useState(activity.pillar_id);
+  const [kind, setKind] = useState<ActivityKind>(activity.kind);
+  const [hoursInput, setHoursInput] = useState(() =>
+    daily
+      ? String(round1(activity.target_min_week / 60 / 7))
+      : String(round1(activity.target_min_week / 60)),
+  );
+  const [priority, setPriority] = useState(activity.priority);
   const [energy, setEnergy] = useState<EnergyLevel>(activity.energy);
-  const [busy, setBusy] = useState(false);
-  const [confirming, setConfirming] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [saved, setSaved] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
 
-  useEffect(() => {
-    setName(activity.name);
-    setPillarId(String(activity.pillar_id));
-    setHours(minToHoursStr(activity.target_min_week));
-    setPriority(String(activity.priority));
-    setEnergy(activity.energy);
-    setSaved(false);
-  }, [activity]);
+  const editIsDaily = kind === "anchor_daily";
+  const pillar = pillars.find((p) => p.id === activity.pillar_id);
+  const dailyHours = round1(activity.target_min_week / 60 / 7);
+  const weeklyHours = round1(activity.target_min_week / 60);
 
-  const dirty =
-    name !== activity.name ||
-    pillarId !== String(activity.pillar_id) ||
-    hours !== minToHoursStr(activity.target_min_week) ||
-    priority !== String(activity.priority) ||
-    energy !== activity.energy;
+  const switchKind = (nextKind: ActivityKind) => {
+    const prevDaily = kind === "anchor_daily";
+    const nextDaily = nextKind === "anchor_daily";
+    const curVal = Number(hoursInput) || 0;
+    if (!prevDaily && nextDaily && curVal > 0) {
+      setHoursInput(String(round1(curVal / 7)));
+    } else if (prevDaily && !nextDaily && curVal > 0) {
+      setHoursInput(String(round1(curVal * 7)));
+    }
+    setKind(nextKind);
+  };
 
-  const save = async () => {
-    setError(null);
-    setSaved(false);
-    const trimmed = name.trim();
-    if (!trimmed) {
-      setError("Escribe un nombre.");
+  const save = async (e: FormEvent) => {
+    e.preventDefault();
+    const rawH = Number(hoursInput);
+    if (!name.trim() || !Number.isFinite(rawH) || rawH <= 0) {
+      setErr("Ingresa un nombre y horas válidas.");
       return;
     }
-    const targetMin = hoursStrToMin(hours);
-    if (targetMin === null) {
-      setError("Horas debe ser un número mayor a 0.");
-      return;
-    }
-    const minMin = Math.min(activity.min_min_week, targetMin);
-    const maxMin = Math.max(activity.max_min_week, targetMin);
+    const targetMin = Math.round((editIsDaily ? rawH * 7 : rawH) * 60);
+    const minMin = editIsDaily
+      ? Math.max(30, Math.round(targetMin * 0.85))
+      : Math.max(30, Math.round(targetMin * 0.5));
+    const maxMin = Math.min(WEEK_MINUTES, Math.max(targetMin, Math.round(targetMin * 1.35)));
+    const chunkMin = editIsDaily
+      ? Math.max(15, Math.min(60, Math.round((rawH * 60) / (name.toLowerCase().includes("comer") ? 3 : 1))))
+      : Math.min(activity.chunk_min || 30, Math.max(15, targetMin));
+    const chunkMax = editIsDaily
+      ? Math.max(chunkMin, Math.min(600, Math.round(rawH * 60 * 1.25)))
+      : Math.max(chunkMin, activity.chunk_max || 180);
 
-    const payload: ActivityPayload = {
-      name: trimmed,
-      pillar_id: Number(pillarId),
-      min_min_week: minMin,
-      target_min_week: targetMin,
-      max_min_week: Math.min(10080, maxMin),
-      priority: Number(priority),
-      kind: activity.kind,
-      energy,
-      chunk_min: activity.chunk_min,
-      chunk_max: activity.chunk_max,
-      active: true,
-    };
-    setBusy(true);
+    setSaving(true);
+    setErr(null);
     try {
       const updated = await apiRequest<Activity>(`/api/activities/${activity.id}`, {
-        method: "PUT",
-        body: payload,
+        method: "PATCH",
+        body: {
+          name: name.trim(),
+          pillar_id: pillarId,
+          kind,
+          target_min_week: targetMin,
+          min_min_week: Math.min(minMin, targetMin),
+          max_min_week: maxMin,
+          priority,
+          energy,
+          chunk_min: chunkMin,
+          chunk_max: chunkMax,
+        },
       });
       onUpdated(updated);
-      setSaved(true);
-    } catch (err) {
-      setError(errorMessage(err));
+      setEditing(false);
+    } catch (error) {
+      setErr(errorMessage(error));
     } finally {
-      setBusy(false);
+      setSaving(false);
     }
   };
 
   const remove = async () => {
-    if (!confirming) {
-      setConfirming(true);
-      return;
-    }
-    setBusy(true);
+    setDeleting(true);
     try {
       await apiRequest(`/api/activities/${activity.id}`, { method: "DELETE" });
       onDeleted(activity.id);
-    } catch (err) {
-      setError(errorMessage(err));
-      setBusy(false);
+    } catch (error) {
+      setErr(errorMessage(error));
+      setDeleting(false);
     }
   };
 
   return (
-    <div className="simple-act-row">
-      <input
-        aria-label={`Nombre de ${activity.name}`}
-        value={name}
-        maxLength={120}
-        onChange={(e) => {
-          setSaved(false);
-          setName(e.target.value);
-        }}
-      />
-      <select
-        aria-label={`Categoría de ${activity.name}`}
-        value={pillarId}
-        onChange={(e) => {
-          setSaved(false);
-          setPillarId(e.target.value);
-        }}
-      >
-        {pillars.map((p) => (
-          <option key={p.id} value={p.id}>
-            {p.name}
-          </option>
-        ))}
-      </select>
-      <div className="hours-input">
-        <input
-          aria-label={`Horas semanales de ${activity.name}`}
-          type="number"
-          min={0.5}
-          max={168}
-          step={0.5}
-          value={hours}
-          onChange={(e) => {
-            setSaved(false);
-            setHours(e.target.value);
-          }}
-        />
-        <span>h/sem</span>
-      </div>
-      <select
-        aria-label={`Prioridad de ${activity.name}`}
-        value={priority}
-        onChange={(e) => {
-          setSaved(false);
-          setPriority(e.target.value);
-        }}
-      >
-        <option value="5">5 · Esencial</option>
-        <option value="4">4 · Alta</option>
-        <option value="3">3 · Media</option>
-        <option value="2">2 · Baja</option>
-        <option value="1">1 · Opcional</option>
-      </select>
-      <select
-        aria-label={`Energía de ${activity.name}`}
-        value={energy}
-        onChange={(e) => {
-          setSaved(false);
-          setEnergy(e.target.value as EnergyLevel);
-        }}
-      >
-        {MOMENT_OPTIONS.map((opt) => (
-          <option key={opt.value} value={opt.value}>
-            {opt.label}
-          </option>
-        ))}
-      </select>
-      <div className="simple-act-row__actions">
-        <button
-          type="button"
-          className="btn btn--sm"
-          disabled={busy || !dirty}
-          onClick={() => void save()}
-        >
-          {busy ? "…" : saved ? "Listo" : "Guardar"}
-        </button>
-        <button
-          type="button"
-          className={`btn btn--sm ${confirming ? "btn--danger" : "btn--ghost"}`}
-          disabled={busy}
-          onClick={() => void remove()}
-          onBlur={() => setConfirming(false)}
-        >
-          {confirming ? "¿Borrar?" : "×"}
-        </button>
-      </div>
-      {error && (
-        <div className="field-error" style={{ gridColumn: "1 / -1" }} role="alert">
-          {error}
+    <div className={`act-card${editing ? " is-editing" : ""}`}>
+      <div className="act-card__main">
+        <div className="act-card__left">
+          <span
+            className="act-card__dot"
+            style={{ background: pillar?.color || activity.pillar_color || "#52525b" }}
+            aria-hidden="true"
+          />
+          <div>
+            <div className="act-card__title-row">
+              <strong>{activity.name}</strong>
+              <span className={`act-chip ${daily ? "act-chip--daily" : "act-chip--weekly"}`}>
+                {daily ? "Diaria" : activity.kind === "fixed_preferred" ? "Horario fijo" : "Semanal"}
+              </span>
+              {pillar && <span className="act-card__pillar">{pillar.name}</span>}
+            </div>
+            <div className="act-card__sub">
+              {daily ? (
+                <>
+                  <strong className="act-hours-primary">{dailyHours} h/día</strong>
+                  <span className="muted"> · {weeklyHours} h/sem</span>
+                </>
+              ) : (
+                <strong className="act-hours-primary">{weeklyHours} h/sem</strong>
+              )}
+              <span className="muted"> · Prioridad {PRIORITY_META[activity.priority]?.short ?? activity.priority}</span>
+            </div>
+          </div>
         </div>
+
+        <div className="act-card__actions">
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm"
+            onClick={() => setEditing((v) => !v)}
+          >
+            {editing ? "Cerrar" : "Editar"}
+          </button>
+          <button
+            type="button"
+            className="btn btn--ghost btn--sm act-card__del"
+            disabled={deleting}
+            aria-label={`Eliminar ${activity.name}`}
+            onClick={() => void remove()}
+          >
+            {deleting ? "…" : "×"}
+          </button>
+        </div>
+      </div>
+
+      {editing && (
+        <form className="act-card__edit" onSubmit={(e) => void save(e)}>
+          {err && <div className="notice notice--error">{err}</div>}
+          <div className="ux-form-grid">
+            <div className="field">
+              <label>Nombre</label>
+              <input value={name} onChange={(e) => setName(e.target.value)} required />
+            </div>
+            <div className="field">
+              <label>Frecuencia</label>
+              <div className="seg-control">
+                <button
+                  type="button"
+                  className={editIsDaily ? "is-active" : ""}
+                  onClick={() => switchKind("anchor_daily")}
+                >
+                  Todos los días
+                </button>
+                <button
+                  type="button"
+                  className={!editIsDaily ? "is-active" : ""}
+                  onClick={() => switchKind("flexible_deliverable")}
+                >
+                  Por semana
+                </button>
+              </div>
+            </div>
+            <div className="field">
+              <label>{editIsDaily ? "Horas al día" : "Horas por semana"}</label>
+              <input
+                type="number"
+                min={0.25}
+                max={editIsDaily ? 24 : 168}
+                step={0.25}
+                value={hoursInput}
+                onChange={(e) => setHoursInput(e.target.value)}
+                required
+              />
+              {editIsDaily && Number(hoursInput) > 0 && (
+                <small className="muted">= {round1(Number(hoursInput) * 7)} h/sem</small>
+              )}
+            </div>
+            <div className="field">
+              <label>Área</label>
+              <select value={pillarId} onChange={(e) => setPillarId(Number(e.target.value))}>
+                {pillars.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="ux-inline-row">
+            <div className="field" style={{ flex: 1 }}>
+              <label>Importancia</label>
+              <div className="prio-pills">
+                {[1, 2, 3, 4, 5].map((lvl) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    className={`prio-pill${priority === lvl ? " is-active" : ""}`}
+                    onClick={() => setPriority(lvl)}
+                  >
+                    {lvl}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="field" style={{ flex: 1 }}>
+              <label>Momento ideal</label>
+              <select value={energy} onChange={(e) => setEnergy(e.target.value as EnergyLevel)}>
+                <option value="high">Mañana (alta energía)</option>
+                <option value="medium">Cualquier hora del día</option>
+                <option value="low">Tarde / noche</option>
+                <option value="rest">Descanso / noche</option>
+              </select>
+            </div>
+          </div>
+
+          <div className="ux-form-foot">
+            <button type="button" className="btn btn--ghost btn--sm" onClick={() => setEditing(false)}>
+              Cancelar
+            </button>
+            <button type="submit" className="btn btn--primary btn--sm" disabled={saving}>
+              {saving ? "Guardando…" : "Guardar cambios"}
+            </button>
+          </div>
+        </form>
       )}
     </div>
   );
 }
 
 export default function ObjetivosScreen() {
-  const [pillars, setPillars] = useState<Pillar[]>([]);
   const [activities, setActivities] = useState<Activity[]>([]);
+  const [pillars, setPillars] = useState<Pillar[]>([]);
   const [overhead, setOverhead] = useState<Overhead | null>(null);
-  const [bufferPct, setBufferPct] = useState(10);
-  const [fixedHours, setFixedHours] = useState(0);
   const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
-  const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
-  const [seeding, setSeeding] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [filter, setFilter] = useState<"all" | "daily" | "weekly">("all");
+  const [showAdd, setShowAdd] = useState(false);
 
+  // Estado del formulario simplificado "Nueva actividad"
   const [newName, setNewName] = useState("");
-  const [newPillarId, setNewPillarId] = useState("");
+  const [newFreq, setNewFreq] = useState<"daily" | "weekly">("weekly");
   const [newHours, setNewHours] = useState("4");
-  const [newPriority, setNewPriority] = useState("3");
+  const [newPriority, setNewPriority] = useState(4);
+  const [newPillarId, setNewPillarId] = useState<number>(0);
   const [newEnergy, setNewEnergy] = useState<EnergyLevel>("medium");
-  const [adding, setAdding] = useState(false);
-  const [addError, setAddError] = useState<string | null>(null);
+  const [newKind, setNewKind] = useState<ActivityKind>("flexible_deliverable");
+  const [showAdvanced, setShowAdvanced] = useState(false);
+  const [creating, setCreating] = useState(false);
+  const [formErr, setFormErr] = useState<string | null>(null);
 
-  const [newPillarName, setNewPillarName] = useState("");
-  const [creatingPillar, setCreatingPillar] = useState(false);
-  const [savingOverhead, setSavingOverhead] = useState(false);
-
-  const loadAll = useCallback(async () => {
-    setLoadError(null);
+  const load = useCallback(async () => {
+    setLoading(true);
+    setError(null);
     try {
-      const [p, a, o] = await Promise.all([
-        apiRequest<Pillar[]>("/api/pillars"),
+      const [acts, pils, ov] = await Promise.all([
         apiRequest<Activity[]>("/api/activities"),
+        apiRequest<Pillar[]>("/api/pillars"),
         apiRequest<Overhead>("/api/overhead"),
       ]);
-      setPillars(p);
-      setActivities(a);
-      setOverhead(o);
-      setBufferPct(o.buffer_pct);
-      setFixedHours(Math.round((o.fixed_overhead_min_week / 60) * 10) / 10);
-      setNewPillarId((prev) => prev || (p[0] ? String(p[0].id) : ""));
+      setActivities(acts);
+      setPillars(pils);
+      setOverhead(ov);
+      if (pils.length > 0) setNewPillarId((cur) => cur || pils[0].id);
     } catch (err) {
-      setLoadError(errorMessage(err));
+      setError(errorMessage(err));
     } finally {
       setLoading(false);
     }
   }, []);
 
   useEffect(() => {
-    void loadAll();
-  }, [loadAll]);
+    void load();
+  }, [load]);
 
-  const fixedOverheadMin = Math.max(0, Math.min(5000, Math.round(fixedHours * 60)));
-
-  const totalTargetMin = useMemo(
-    () => activities.filter((a) => a.active).reduce((sum, a) => sum + a.target_min_week, 0),
-    [activities],
+  const activeList = useMemo(() => activities.filter((a) => a.active), [activities]);
+  const dailyMin = useMemo(
+    () => activeList.filter(isDailyActivity).reduce((s, a) => s + a.target_min_week, 0),
+    [activeList],
   );
-  const capacityMin = useMemo(() => {
-    const b = Math.min(50, Math.max(0, Number.isFinite(bufferPct) ? bufferPct : 0));
-    return Math.max(0, Math.floor((10080 - fixedOverheadMin) * (1 - b / 100)));
-  }, [bufferPct, fixedOverheadMin]);
+  const weeklyTaskMin = useMemo(
+    () => activeList.filter((a) => !isDailyActivity(a)).reduce((s, a) => s + a.target_min_week, 0),
+    [activeList],
+  );
+  const totalTargetMin = dailyMin + weeklyTaskMin;
+  const bufferPct = overhead?.buffer_pct ?? 10;
+  const fixedOv = overhead?.fixed_overhead_min_week ?? 0;
+  const capacityMin = Math.max(0, Math.round(WEEK_MINUTES * (1 - bufferPct / 100) - fixedOv));
+  const bufferHoursApprox = round1((WEEK_MINUTES * (bufferPct / 100)) / 60);
 
-  const bufferHoursApprox = Math.round((((10080 - fixedOverheadMin) * (bufferPct / 100)) / 60) * 10) / 10;
-  const over = totalTargetMin > capacityMin;
-  const fillPct = Math.min(100, capacityMin > 0 ? (totalTargetMin / capacityMin) * 100 : 0);
+  const filtered = useMemo(() => {
+    const list = [...activeList].sort((a, b) => {
+      if (isDailyActivity(a) !== isDailyActivity(b)) return isDailyActivity(a) ? -1 : 1;
+      if (b.priority !== a.priority) return b.priority - a.priority;
+      return b.target_min_week - a.target_min_week;
+    });
+    if (filter === "daily") return list.filter(isDailyActivity);
+    if (filter === "weekly") return list.filter((a) => !isDailyActivity(a));
+    return list;
+  }, [activeList, filter]);
 
-  const loadPreset = async (kind: "primo" | "template") => {
-    const hasData = activities.length > 0 || pillars.length > 0;
-    if (hasData && !window.confirm("Esto reemplaza tus actividades actuales. ¿Continuar?")) {
-      return;
-    }
-    setSeeding(true);
-    setNotice(null);
-    try {
-      await apiRequest(`/api/seed/${kind}${hasData ? "?replace=true" : ""}`, { method: "POST" });
-      await loadAll();
-      setNotice({ kind: "ok", text: "Plantilla cargada." });
-    } catch (err) {
-      setNotice({ kind: "error", text: errorMessage(err) });
-    } finally {
-      setSeeding(false);
-    }
+  const applyTemplate = (tpl: (typeof TEMPLATES)[number]) => {
+    setNewName(tpl.name);
+    setNewFreq(tpl.kind === "anchor_daily" ? "daily" : "weekly");
+    setNewKind(tpl.kind);
+    setNewHours(String(tpl.hours));
+    setNewPriority(tpl.priority);
+    setNewEnergy(tpl.energy);
+    setFormErr(null);
   };
 
-  const addActivity = async (e: FormEvent) => {
+  const handleCreate = async (e: FormEvent) => {
     e.preventDefault();
-    setAddError(null);
-    const trimmed = newName.trim();
-    if (!trimmed) {
-      setAddError("Escribe el nombre de la actividad.");
+    const hoursNum = Number(newHours);
+    if (!newName.trim()) {
+      setFormErr("Escribe un nombre para la actividad.");
       return;
     }
-    if (!newPillarId) {
-      setAddError("Primero crea una categoría o carga una plantilla.");
+    if (!Number.isFinite(hoursNum) || hoursNum <= 0) {
+      setFormErr("Indica cuántas horas quieres dedicarle.");
       return;
     }
-    const targetMin = hoursStrToMin(newHours);
-    if (targetMin === null) {
-      setAddError("Ingresa las horas semanales (ej. 4).");
+    if (!newPillarId && pillars.length === 0) {
+      setFormErr("Primero necesitas un área creada.");
       return;
     }
-    const minMin = Math.max(30, Math.round((targetMin * 0.5) / 5) * 5);
-    const maxMin = Math.min(10080, Math.round((targetMin * 1.25) / 5) * 5);
-    const payload: ActivityPayload = {
-      name: trimmed,
-      pillar_id: Number(newPillarId),
-      min_min_week: Math.min(minMin, targetMin),
-      target_min_week: targetMin,
-      max_min_week: Math.max(maxMin, targetMin),
-      priority: Number(newPriority),
-      kind: "flexible_bucket",
-      energy: newEnergy,
-      chunk_min: Math.min(30, targetMin),
-      chunk_max: Math.min(120, Math.max(60, targetMin)),
-      active: true,
-    };
-    setAdding(true);
+
+    const isDaily = newFreq === "daily";
+    const effKind: ActivityKind = isDaily ? "anchor_daily" : newKind === "anchor_daily" ? "flexible_deliverable" : newKind;
+    const targetMin = Math.round((isDaily ? hoursNum * 7 : hoursNum) * 60);
+    const minMin = isDaily
+      ? Math.max(15, Math.round(targetMin * 0.85))
+      : Math.max(30, Math.round(targetMin * 0.5));
+    const maxMin = Math.min(WEEK_MINUTES, Math.max(targetMin, Math.round(targetMin * 1.4)));
+    const chunkMin = isDaily ? Math.max(15, Math.min(60, Math.round(hoursNum * 60))) : 30;
+    const chunkMax = isDaily
+      ? Math.max(chunkMin, Math.min(600, Math.round(hoursNum * 60 * 1.25)))
+      : Math.max(60, Math.min(180, targetMin));
+
+    setCreating(true);
+    setFormErr(null);
     try {
       const created = await apiRequest<Activity>("/api/activities", {
         method: "POST",
-        body: payload,
+        body: {
+          name: newName.trim(),
+          pillar_id: newPillarId || pillars[0].id,
+          min_min_week: Math.min(minMin, targetMin),
+          target_min_week: targetMin,
+          max_min_week: maxMin,
+          priority: newPriority,
+          kind: effKind,
+          energy: newEnergy,
+          chunk_min: chunkMin,
+          chunk_max: chunkMax,
+          active: true,
+        },
       });
       setActivities((prev) => [...prev, created]);
       setNewName("");
-      setNewHours("4");
-      setNotice({ kind: "ok", text: `«${created.name}» agregada.` });
+      setNewHours(newFreq === "daily" ? "1" : "4");
+      setShowAdd(false);
     } catch (err) {
-      setAddError(errorMessage(err));
+      setFormErr(errorMessage(err));
     } finally {
-      setAdding(false);
+      setCreating(false);
     }
   };
 
-  const addPillar = async (e: FormEvent) => {
-    e.preventDefault();
-    const trimmed = newPillarName.trim();
-    if (!trimmed) return;
-    setCreatingPillar(true);
-    try {
-      const color = PILLAR_COLORS[pillars.length % PILLAR_COLORS.length];
-      const created = await apiRequest<Pillar>("/api/pillars", {
-        method: "POST",
-        body: { name: trimmed, color, position: pillars.length },
-      });
-      setPillars((prev) => [...prev, created]);
-      setNewPillarId((prev) => prev || String(created.id));
-      setNewPillarName("");
-    } catch (err) {
-      setNotice({ kind: "error", text: errorMessage(err) });
-    } finally {
-      setCreatingPillar(false);
-    }
-  };
-
-  const saveOverhead = async () => {
-    setSavingOverhead(true);
-    try {
-      const updated = await apiRequest<Overhead>("/api/overhead", {
-        method: "PUT",
-        body: { buffer_pct: bufferPct, fixed_overhead_min_week: fixedOverheadMin },
-      });
-      setOverhead(updated);
-      setNotice({ kind: "ok", text: "Margen libre guardado." });
-    } catch (err) {
-      setNotice({ kind: "error", text: errorMessage(err) });
-    } finally {
-      setSavingOverhead(false);
-    }
-  };
-
-  if (loading) {
-    return (
-      <main className="page-shell">
-        <div className="skeleton" style={{ height: 48, width: "40%", marginBottom: 16 }} />
-        <div className="skeleton" style={{ height: 220 }} />
-      </main>
-    );
-  }
-
-  if (loadError) {
-    return (
-      <main className="page-shell">
-        <div className="notice notice--error" role="alert">
-          {loadError}
-        </div>
-        <button type="button" className="btn" style={{ marginTop: 12 }} onClick={() => void loadAll()}>
-          Reintentar
-        </button>
-      </main>
-    );
-  }
-
-  const sorted = [...activities].sort((a, b) => b.priority - a.priority || a.id - b.id);
-  const overheadDirty =
-    overhead !== null &&
-    (bufferPct !== overhead.buffer_pct || fixedOverheadMin !== overhead.fixed_overhead_min_week);
+  const dailyPct = Math.min(100, (dailyMin / WEEK_MINUTES) * 100);
+  const taskPct = Math.min(100 - dailyPct, (weeklyTaskMin / WEEK_MINUTES) * 100);
+  const overbooked = totalTargetMin > capacityMin;
 
   return (
     <main className="page-shell">
-      <div className="page-head">
+      <div className="ux-page-header">
         <div>
-          <h1>Tus actividades semanales</h1>
-          <p className="lede">
-            Define tus horas, prioridad y nivel de energía; el optimizador cruza eso con tus picos del día.
+          <h1>Mis actividades</h1>
+          <p className="muted">
+            Define tus rutinas diarias y tus metas semanales. Luego genera tu horario con un clic.
           </p>
         </div>
-        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <Link className="btn btn--primary" to="/pareto">
-            Armar mi calendario →
+        <div className="ux-header-actions">
+          <button
+            type="button"
+            className="btn btn--primary"
+            onClick={() => setShowAdd((v) => !v)}
+          >
+            {showAdd ? "Cerrar formulario" : "+ Nueva actividad"}
+          </button>
+          <Link to="/pareto" className="btn">
+            Planificar horario →
           </Link>
         </div>
       </div>
 
-      {notice && (
-        <div
-          className={`notice ${notice.kind === "error" ? "notice--error" : "notice--ok"}`}
-          style={{ marginTop: 16 }}
-        >
-          {notice.text}
-        </div>
-      )}
+      {error && <div className="notice notice--error">{error}</div>}
 
-      <div className={`simple-meter ${over ? "simple-meter--over" : ""}`}>
-        <div className="simple-meter__top">
-          <span className="inline-label">
-            <strong>{formatHours(totalTargetMin)}</strong> planeadas de{" "}
-            <strong>{formatHours(capacityMin)}</strong> disponibles por semana
-            <InfoBubble label="Tiempo disponible" text={`Tu semana tiene 168 h. Reservamos ${bufferPct}% (${bufferHoursApprox} h) de margen para pausas e imprevistos, así tu horario queda realista.`} />
-          </span>
-          <span className={over ? "simple-meter__alert" : "muted"}>
-            {over
-              ? `Te pasaste ${formatHours(totalTargetMin - capacityMin)} — se recortará lo de menor prioridad`
-              : `${formatHours(capacityMin - totalTargetMin)} libres`}
+      {/* Barra visual de presupuesto semanal (168 h) */}
+      <section className="budget-card">
+        <div className="budget-card__top">
+          <div className="budget-card__title">
+            <strong>Presupuesto de tu semana (168 h)</strong>
+            <InfoBubble
+              label="Presupuesto semanal"
+              text={`Tu semana tiene 168 h. Reservamos ${bufferPct}% (${bufferHoursApprox} h) para pausas e imprevistos. Aquí ves cuánto ocupa tu rutina diaria (dormir/comer) y cuánto dedicas a tus metas.`}
+            />
+          </div>
+          <span className={`budget-pill ${overbooked ? "budget-pill--warn" : "budget-pill--ok"}`}>
+            {overbooked
+              ? `+${formatHours(totalTargetMin - capacityMin)} sobre el límite`
+              : `${formatHours(capacityMin - totalTargetMin)} disponibles`}
           </span>
         </div>
-        <div className="simple-meter__bar">
-          <div style={{ width: `${fillPct}%` }} />
-        </div>
-      </div>
 
-      <section className="section">
-        {sorted.length === 0 ? (
-          <div className="empty">
-            <h3>Todavía no tienes actividades</h3>
-            <p className="muted">Empieza con una base rápida y edítala a tu gusto.</p>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 12 }}>
-              <button
-                type="button"
-                className="btn btn--primary"
-                disabled={seeding}
-                onClick={() => void loadPreset("template")}
-              >
-                Empezar con plantilla simple (5)
-              </button>
-              <button
-                type="button"
-                className="btn btn--ghost"
-                disabled={seeding}
-                onClick={() => void loadPreset("primo")}
-              >
-                Cargar rutina completa (11)
-              </button>
+        <div className="seg-bar" role="img" aria-label="Distribución de las 168 horas semanales">
+          <div className="seg-bar__seg seg-bar__seg--routine" style={{ width: `${dailyPct}%` }} />
+          <div className="seg-bar__seg seg-bar__seg--active" style={{ width: `${taskPct}%` }} />
+        </div>
+
+        <div className="budget-legend">
+          <span>
+            <i className="dot dot--routine" /> Rutina diaria: <strong>{formatHours(dailyMin)}</strong>{" "}
+            <small className="muted">(~{round1(dailyMin / 60 / 7)} h/día)</small>
+          </span>
+          <span>
+            <i className="dot dot--active" /> Metas y actividades: <strong>{formatHours(weeklyTaskMin)}</strong>{" "}
+            <small className="muted">(~{round1(weeklyTaskMin / 60 / 7)} h/día)</small>
+          </span>
+          <span>
+            <i className="dot dot--free" /> Margen reservado: <strong>{bufferHoursApprox} h</strong>
+          </span>
+        </div>
+      </section>
+
+      {/* Formulario simplificado de creación arriba (Progressive Disclosure) */}
+      {showAdd && (
+        <section className="add-drawer" aria-label="Crear nueva actividad">
+          <div className="add-drawer__head">
+            <h2>Nueva actividad</h2>
+            <div className="template-chips">
+              <span className="muted" style={{ fontSize: "0.8rem" }}>Rápido:</span>
+              {TEMPLATES.map((tpl) => (
+                <button
+                  key={tpl.label}
+                  type="button"
+                  className="chip"
+                  onClick={() => applyTemplate(tpl)}
+                >
+                  {tpl.label}
+                </button>
+              ))}
             </div>
           </div>
-        ) : (
-          <div className="simple-act-list">
-            <div className="simple-act-row simple-act-row--head">
-              <span>Actividad</span>
-              <span>Categoría</span>
-              <span>Horas/sem</span>
-              <span className="inline-label">
-                Prioridad
-                <InfoBubble label="Prioridad (1 a 5)" text="El optimizador protege primero tus actividades 5 y 4 cuando falta tiempo, y les asigna tus mejores horas de energía del día."/>
-              </span>
-              <span className="inline-label">
-                Energía
-                <InfoBubble label="Nivel de energía" text="Indica cuánta concentración exige la actividad. El motor CP-SAT ubica las de energía alta en tus picos aprendidos y las bajas en tus horas más tranquilas."/>
-              </span>
-              <span />
+
+          <form onSubmit={(e) => void handleCreate(e)} className="add-drawer__form">
+            {formErr && <div className="notice notice--error">{formErr}</div>}
+
+            <div className="ux-form-grid">
+              <div className="field">
+                <label htmlFor="new-act-name">¿Qué quieres hacer?</label>
+                <input
+                  id="new-act-name"
+                  placeholder="Ej. Matemáticas, Gimnasio, Inglés…"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  autoFocus
+                  required
+                />
+              </div>
+
+              <div className="field">
+                <label>¿Con qué frecuencia?</label>
+                <div className="seg-control">
+                  <button
+                    type="button"
+                    className={newFreq === "daily" ? "is-active" : ""}
+                    onClick={() => {
+                      setNewFreq("daily");
+                      setNewKind("anchor_daily");
+                      if (Number(newHours) > 12) setNewHours("1");
+                    }}
+                  >
+                    Todos los días
+                  </button>
+                  <button
+                    type="button"
+                    className={newFreq === "weekly" ? "is-active" : ""}
+                    onClick={() => {
+                      setNewFreq("weekly");
+                      setNewKind("flexible_deliverable");
+                    }}
+                  >
+                    Horas a la semana
+                  </button>
+                </div>
+              </div>
+
+              <div className="field">
+                <label htmlFor="new-act-hours">
+                  {newFreq === "daily" ? "Horas al día" : "Horas por semana"}
+                </label>
+                <div className="hours-input-row">
+                  <input
+                    id="new-act-hours"
+                    type="number"
+                    min={0.25}
+                    max={newFreq === "daily" ? 16 : 80}
+                    step={0.25}
+                    value={newHours}
+                    onChange={(e) => setNewHours(e.target.value)}
+                    required
+                  />
+                  <div className="quick-hour-chips">
+                    {(newFreq === "daily" ? [0.5, 1, 1.5, 2] : [2, 4, 6, 10]).map((h) => (
+                      <button
+                        key={h}
+                        type="button"
+                        className={`chip${Number(newHours) === h ? " is-selected" : ""}`}
+                        onClick={() => setNewHours(String(h))}
+                      >
+                        {h}h
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {newFreq === "daily" && Number(newHours) > 0 && (
+                  <small className="muted">Equivale a {round1(Number(newHours) * 7)} h/sem</small>
+                )}
+              </div>
             </div>
-            {sorted.map((act) => (
-              <ActivityRow
+
+            <div className="ux-inline-row">
+              <div className="field" style={{ flex: 1 }}>
+                <label>Área</label>
+                <div className="pillar-chips">
+                  {pillars.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`pillar-chip${newPillarId === p.id ? " is-active" : ""}`}
+                      onClick={() => setNewPillarId(p.id)}
+                    >
+                      <span className="pillar-chip__dot" style={{ background: p.color }} />
+                      {p.name}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="field">
+                <label>Importancia ({PRIORITY_META[newPriority]?.short})</label>
+                <div className="prio-pills">
+                  {[1, 2, 3, 4, 5].map((lvl) => (
+                    <button
+                      key={lvl}
+                      type="button"
+                      className={`prio-pill${newPriority === lvl ? " is-active" : ""}`}
+                      onClick={() => setNewPriority(lvl)}
+                    >
+                      {lvl}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="advanced-toggle">
+              <button
+                type="button"
+                className="link-button"
+                onClick={() => setShowAdvanced((v) => !v)}
+              >
+                {showAdvanced ? "▾ Ocultar ajustes avanzados" : "▸ Ajustes avanzados (energía y tipo)"}
+              </button>
+              {showAdvanced && (
+                <div className="ux-form-grid" style={{ marginTop: 12 }}>
+                  <div className="field">
+                    <label>Mejor momento del día</label>
+                    <select
+                      value={newEnergy}
+                      onChange={(e) => setNewEnergy(e.target.value as EnergyLevel)}
+                    >
+                      <option value="high">Mañana (alta concentración)</option>
+                      <option value="medium">Cualquier momento del día</option>
+                      <option value="low">Tarde / noche (baja carga mental)</option>
+                      <option value="rest">Descanso</option>
+                    </select>
+                  </div>
+                  {newFreq === "weekly" && (
+                    <div className="field">
+                      <label>Comportamiento en calendario</label>
+                      <select
+                        value={newKind}
+                        onChange={(e) => setNewKind(e.target.value as ActivityKind)}
+                      >
+                        <option value="flexible_deliverable">Meta con avance semanal</option>
+                        <option value="fixed_preferred">Horario fijo / preferido</option>
+                        <option value="flexible_bucket">Flexible sin meta estricta</option>
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="ux-form-foot">
+              <button type="button" className="btn btn--ghost" onClick={() => setShowAdd(false)}>
+                Cancelar
+              </button>
+              <button type="submit" className="btn btn--primary" disabled={creating}>
+                {creating ? "Agregando…" : "Guardar actividad"}
+              </button>
+            </div>
+          </form>
+        </section>
+      )}
+
+      {/* Filtros y listado limpio */}
+      <section className="section">
+        <div className="list-toolbar">
+          <div className="seg-control seg-control--compact">
+            <button
+              type="button"
+              className={filter === "all" ? "is-active" : ""}
+              onClick={() => setFilter("all")}
+            >
+              Todas ({activeList.length})
+            </button>
+            <button
+              type="button"
+              className={filter === "daily" ? "is-active" : ""}
+              onClick={() => setFilter("daily")}
+            >
+              Diarias ({activeList.filter(isDailyActivity).length})
+            </button>
+            <button
+              type="button"
+              className={filter === "weekly" ? "is-active" : ""}
+              onClick={() => setFilter("weekly")}
+            >
+              Semanales ({activeList.filter((a) => !isDailyActivity(a)).length})
+            </button>
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="skeleton" style={{ height: 220 }} />
+        ) : filtered.length === 0 ? (
+          <div className="empty">
+            <p className="muted">No hay actividades en esta categoría.</p>
+            <button type="button" className="btn btn--primary" onClick={() => setShowAdd(true)}>
+              + Agregar actividad
+            </button>
+          </div>
+        ) : (
+          <div className="act-card-list">
+            {filtered.map((act) => (
+              <ActivityCard
                 key={act.id}
                 activity={act}
                 pillars={pillars}
@@ -513,144 +727,6 @@ export default function ObjetivosScreen() {
           </div>
         )}
       </section>
-
-      <section className="section">
-        <h2 style={{ marginBottom: 12 }}>Agregar actividad</h2>
-        <form onSubmit={addActivity} className="simple-add-form" noValidate>
-          <input
-            placeholder="Ej. Gimnasio, Tesis, Inglés…"
-            value={newName}
-            maxLength={120}
-            onChange={(e) => setNewName(e.target.value)}
-          />
-          <select
-            value={newPillarId}
-            onChange={(e) => setNewPillarId(e.target.value)}
-            disabled={pillars.length === 0}
-          >
-            {pillars.length === 0 && <option value="">Sin categorías</option>}
-            {pillars.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          <div className="hours-input">
-            <input
-              type="number"
-              min={0.5}
-              max={168}
-              step={0.5}
-              value={newHours}
-              onChange={(e) => setNewHours(e.target.value)}
-            />
-            <span>h/sem</span>
-          </div>
-          <select value={newPriority} onChange={(e) => setNewPriority(e.target.value)}>
-            <option value="5">5 · Esencial</option>
-            <option value="4">4 · Alta</option>
-            <option value="3">3 · Media</option>
-            <option value="2">2 · Baja</option>
-            <option value="1">1 · Opcional</option>
-          </select>
-          <select
-            value={newEnergy}
-            onChange={(e) => setNewEnergy(e.target.value as EnergyLevel)}
-          >
-            {MOMENT_OPTIONS.map((opt) => (
-              <option key={opt.value} value={opt.value}>
-                {opt.label}
-              </option>
-            ))}
-          </select>
-          <button type="submit" className="btn btn--primary" disabled={adding}>
-            {adding ? "Agregando…" : "+ Agregar"}
-          </button>
-        </form>
-        {addError && (
-          <div className="field-error" style={{ marginTop: 8 }}>
-            {addError}
-          </div>
-        )}
-      </section>
-
-      <details className="simple-advanced">
-        <summary>Opciones adicionales (margen de respiro, categorías y plantillas)</summary>
-        <div className="simple-advanced__body">
-          <div className="inline-row">
-            <label className="inline-label">
-              Margen de respiro (%):
-              <InfoBubble label="Margen de respiro (colchón)" text="Porcentaje de tu semana que dejamos vacío a propósito (ej. 10% ≈ 17 h) para pausas, traslados o imprevistos. Así tu horario no queda pegado minuto a minuto."/>
-              <input
-                type="number"
-                min={0}
-                max={40}
-                value={bufferPct}
-                onChange={(e) => setBufferPct(Number(e.target.value))}
-                style={{ width: 72, marginLeft: 4 }}
-              />
-              <span className="muted" style={{ fontSize: "var(--text-xs)" }}>
-                (≈ {bufferHoursApprox} h/sem)
-              </span>
-            </label>
-
-            <label className="inline-label">
-              Horas fijas fuera del plan:
-              <InfoBubble label="Horas fijas fuera del plan" text="Tiempo semanal ya ocupado que no quieres agregar como actividad (por ejemplo, transporte diario o tareas domésticas)."/>
-              <input
-                type="number"
-                min={0}
-                max={80}
-                step={0.5}
-                value={fixedHours}
-                onChange={(e) => setFixedHours(Number(e.target.value))}
-                style={{ width: 76, marginLeft: 4 }}
-              />
-              <span className="muted" style={{ fontSize: "var(--text-xs)" }}>h/sem</span>
-            </label>
-
-            <button
-              type="button"
-              className="btn btn--sm"
-              disabled={savingOverhead || !overheadDirty}
-              onClick={() => void saveOverhead()}
-            >
-              {savingOverhead ? "Guardando…" : "Guardar"}
-            </button>
-          </div>
-
-          <form onSubmit={addPillar} className="inline-row">
-            <input
-              placeholder="Nueva categoría (ej. Universidad)"
-              value={newPillarName}
-              maxLength={60}
-              onChange={(e) => setNewPillarName(e.target.value)}
-            />
-            <button type="submit" className="btn btn--ghost btn--sm" disabled={creatingPillar}>
-              + Categoría
-            </button>
-          </form>
-
-          <div className="inline-row">
-            <button
-              type="button"
-              className="btn btn--ghost btn--sm"
-              disabled={seeding}
-              onClick={() => void loadPreset("template")}
-            >
-              Restaurar plantilla simple
-            </button>
-            <button
-              type="button"
-              className="btn btn--ghost btn--sm"
-              disabled={seeding}
-              onClick={() => void loadPreset("primo")}
-            >
-              Cargar ejemplo completo
-            </button>
-          </div>
-        </div>
-      </details>
     </main>
   );
 }

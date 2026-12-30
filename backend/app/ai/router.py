@@ -125,6 +125,7 @@ def run_chat(
             activities,
             base_date=sprint_start,
             timezone_name=timezone_name,
+            sprint_blocks=sprint_blocks,
         )
         return reply, patch, "offline"
 
@@ -157,5 +158,6 @@ def run_chat(
         activities,
         base_date=sprint_start,
         timezone_name=timezone_name,
+        sprint_blocks=sprint_blocks,
     )
     return reply, patch, "offline"

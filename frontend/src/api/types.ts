@@ -132,6 +132,7 @@ export interface SprintBlock {
   deliverable_week?: number | null;
   is_urgent?: boolean;
   kind?: string | null;
+  done?: boolean;
 }
 
 export interface Sprint {

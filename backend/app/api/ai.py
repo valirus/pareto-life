@@ -69,6 +69,13 @@ def chat(
         )
         if sprint is None:
             raise HTTPException(status_code=404, detail="Sprint not found")
+    else:
+        sprint = db.scalar(
+            select(Sprint)
+            .where(Sprint.user_id == user.id, Sprint.blocks_json.is_not(None))
+            .order_by(Sprint.created_at.desc(), Sprint.id.desc())
+            .limit(1)
+        )
 
     activities = activity_dicts_for_user(db, user.id)
     tz_name = sprint.timezone if sprint is not None and sprint.timezone else DEFAULT_TZ

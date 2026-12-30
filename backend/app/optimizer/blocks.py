@@ -325,9 +325,15 @@ def _schedule_times(
             lo, hi = day_base + 1290, day_base + 1380
         elif _is_comer(spec) and b.window is not None:
             ws, we = b.window
-            lo = day_base + ws
-            hi = day_base + we - dur
-            window = (day_base + ws, day_base + we)
+            w_start, w_end = day_base + ws, day_base + we
+            # Si un evento fijo bloquea la ventana de comida, amplía el margen para no volver inviable el día
+            has_clash = any(bs < w_end and be > w_start for bs, be in blocked_intervals)
+            if has_clash:
+                w_start = max(day_base + RELAXED_AWAKE_START, w_start - 120)
+                w_end = min(day_base + RELAXED_AWAKE_END, w_end + 120)
+            lo = w_start
+            hi = w_end - dur
+            window = (w_start, w_end)
         else:
             if energy_hard:
                 lo = day_base + AWAKE_START

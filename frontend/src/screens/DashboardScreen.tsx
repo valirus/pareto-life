@@ -49,6 +49,30 @@ function usefulCapacity(overhead: Overhead | null): number {
   return Math.max(0, Math.floor((10080 - h) * (1 - b / 100)));
 }
 
+
+function splitDayBlocks(blocks: { name: string; start_min: number; end_min: number; energy?: string }[]) {
+  let activeMin = 0;
+  let sleepMin = 0;
+  let mealMin = 0;
+  for (const b of blocks) {
+    const dur = Math.max(0, b.end_min - b.start_min);
+    const n = b.name.toLowerCase();
+    if (n.includes("dormir") || b.energy === "rest") sleepMin += dur;
+    else if (n.includes("comer")) mealMin += dur;
+    else activeMin += dur;
+  }
+  const freeMin = Math.max(0, 1440 - activeMin - sleepMin - mealMin);
+  const toH = (m: number) => Math.round((m / 60) * 10) / 10;
+  return {
+    activeH: toH(activeMin),
+    sleepH: toH(sleepMin),
+    mealH: toH(mealMin),
+    freeH: toH(freeMin),
+    activePct: Math.min(100, (activeMin / 1440) * 100),
+    routinePct: Math.min(100, ((sleepMin + mealMin) / 1440) * 100),
+  };
+}
+
 export default function DashboardScreen() {
   const [activities, setActivities] = useState<Activity[]>([]);
   const [overhead, setOverhead] = useState<Overhead | null>(null);
@@ -443,7 +467,7 @@ export default function DashboardScreen() {
           <div className="notice notice--warn" style={{ marginBottom: 14 }}>
             <span>Tus actividades cambiaron desde que generaste este horario.</span>
             <Link className="link-button" to="/pareto">
-              Actualizar horario →
+              Recalcular horario →
             </Link>
           </div>
         )}
@@ -459,7 +483,7 @@ export default function DashboardScreen() {
                 <div className="dash-day__bar">
                   <div style={{ width: `${day.pct}%` }} />
                 </div>
-                <span className="dash-day__hours">{day.loadHours} h agendadas</span>
+                <span className="dash-day__hours">{(() => { const s = splitDayBlocks((activeSprint.blocks_json ?? []).filter((b) => b.day === day.offset)); return `${s.activeH} h activas · ${s.freeH} h libres`; })()}</span>
               </div>
             ))}
           </div>
