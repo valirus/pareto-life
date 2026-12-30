@@ -7,13 +7,12 @@ from sqlalchemy.orm import Session
 
 from app.api.optimize import load_user_capacity, load_user_specs
 from app.models.sprint import Sprint
-from app.optimizer.blocks import BlocksInfeasible, generate_blocks
+from app.optimizer.blocks import generate_blocks
 from app.optimizer.capacity import Capacity
 from app.optimizer.types import ActivitySpec
 from app.services.habit_service import compute_energy_profile
 from app.services.ai_patch_service import (_blocked_from_events, _existing_events_from_sprint,
                                            _fixed_events_from_raw)
-from app.optimizer.greedy import greedy_blocks
 from app.services.plan_changes import carry_over, rebase_done
 
 
@@ -79,23 +78,16 @@ def generate_for_choice(
                      .order_by(Sprint.created_at.desc(), Sprint.id.desc()).limit(1))
     events = _existing_events_from_sprint(prev)
     blocked_intervals = list(blocked_intervals or []) + _blocked_from_events(events, start_date, timezone)
-    try:
-        result = generate_blocks(
-            specs,
-            allocations,
-            capacity,
-            start_date,
-            timezone=timezone,
-            blocked_intervals=blocked_intervals,
-            fixed_events=_fixed_events_from_raw(events, start_date, timezone),
-            energy_profile=energy_prof["scores"],
-        )
-    except BlocksInfeasible:
-        blocks, missed = greedy_blocks(
-            specs, allocations, start_date,
-            blocked_intervals + [(e["start_min"], e["end_min"])
-                                 for e in _fixed_events_from_raw(events, start_date, timezone)])
-        result = {"blocks": blocks, "deliverables": [], "energy_relaxed": True, "trimmed_pct": missed}
+    result = generate_blocks(
+        specs,
+        allocations,
+        capacity,
+        start_date,
+        timezone=timezone,
+        blocked_intervals=blocked_intervals,
+        fixed_events=_fixed_events_from_raw(events, start_date, timezone),
+        energy_profile=energy_prof["scores"],
+    )
     choice["energy_relaxed"] = bool(result["energy_relaxed"])
     choice["energy_alignment_pct"] = int(result.get("energy_alignment_pct", 100))
     choice["peak_stage"] = result.get("peak_stage", "morning")

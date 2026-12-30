@@ -394,7 +394,27 @@ def pareto_frontier(
     # schedulable downstream: anchor block generators require T = 2*x within
     # [n*chunk_min, n*chunk_max] (e.g. Comer needs 42 blocks of 25-45 min).
     hard_mins = {s.id: s.min_min_week for s in specs}
-    hard_maxs = _anchor_hard_maxs(specs)
+    anchor_maxs = _anchor_hard_maxs(specs)
+    hard_maxs = {
+        s.id: min(anchor_maxs.get(s.id, s.max_min_week), s.max_min_week, s.target_min_week)
+        for s in specs
+    }
+    hard_mins = {i: min(v, hard_maxs[i]) for i, v in hard_mins.items()}
+    total_min = sum(hard_mins.values())
+    if total_min > U:  # ni los mínimos caben: se reducen en la misma proporción
+        hard_mins = {i: v * U // total_min for i, v in hard_mins.items()}
+
+    if sum(hard_maxs.values()) <= U:  # todo cabe: una sola respuesta, sin barrido
+        x = [hard_maxs[s.id] for s in specs]
+        scores = score_axes(specs, groups, x)
+        only = ParetoSolution({s.id: hard_maxs[s.id] for s in specs}, scores, solver)
+        return {
+            "solutions": [only.to_dict()],
+            "metrics": {"ideal": scores, "nadir": scores, "n_solutions": 1,
+                        "capacity_util": U, "solver": solver},
+            "runtime_ms": 0,
+            "infeasible_eps": [],
+        }
 
     ideal: list[float] = []
     anchors: list[list[int]] = []

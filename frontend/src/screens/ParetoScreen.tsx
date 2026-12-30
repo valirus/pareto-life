@@ -175,8 +175,7 @@ export default function ParetoScreen() {
         <div>
           <h1>Elige tu plan</h1>
           <p className="lede">
-            Compara estas {curatedPlans.length > 0 ? curatedPlans.length : ""} opciones bien
-            diferenciadas, revisa qué área desarrolla más cada una y genera tu calendario.
+            Elige un plan, revisa sus horas y crea tu calendario.
           </p>
         </div>
       </div>

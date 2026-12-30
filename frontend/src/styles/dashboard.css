@@ -905,3 +905,12 @@
   margin-right: auto;
   text-align: left;
 }
+
+/* Móvil: las cinco secciones visibles, sin desplazamiento lateral */
+@media (max-width: 640px) {
+  .site-header__bar { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+  .site-header__right { grid-column: 2; grid-row: 1; }
+  .main-nav { grid-column: 1 / -1; grid-row: 2; display: grid; grid-template-columns: repeat(5, 1fr);
+    width: 100%; gap: 0; overflow: visible; }
+  .main-nav .nav-link { padding: 8px 0; font-size: 11px; text-align: center; white-space: nowrap; }
+}
