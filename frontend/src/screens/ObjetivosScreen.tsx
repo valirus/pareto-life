@@ -13,23 +13,21 @@ const TEMPLATES: {
   name: string;
   kind: ActivityKind;
   hours: number;
-  priority: number;
+  priority: 5 | 3 | 2;
   energy: EnergyLevel;
 }[] = [
-  { label: "Estudio", name: "Estudio", kind: "flexible_deliverable", hours: 6, priority: 4, energy: "high" },
+  { label: "Estudio", name: "Estudio", kind: "flexible_deliverable", hours: 6, priority: 5, energy: "high" },
   { label: "Clases / Trabajo", name: "Clases", kind: "fixed_preferred", hours: 12, priority: 5, energy: "high" },
-  { label: "Ejercicio", name: "Ejercicio", kind: "flexible_deliverable", hours: 4, priority: 4, energy: "medium" },
-  { label: "Hobby", name: "Hobby", kind: "flexible_bucket", hours: 3, priority: 2, energy: "low" },
+  { label: "Ejercicio", name: "Ejercicio", kind: "flexible_deliverable", hours: 4, priority: 3, energy: "medium" },
+  { label: "Descanso / Hobby", name: "Hobby", kind: "flexible_bucket", hours: 3, priority: 2, energy: "low" },
   { label: "Rutina diaria", name: "Rutina diaria", kind: "anchor_daily", hours: 1, priority: 5, energy: "medium" },
 ];
 
-const PRIORITY_META: Record<number, { label: string; short: string }> = {
-  5: { label: "5 · Clave", short: "Clave" },
-  4: { label: "4 · Alta", short: "Alta" },
-  3: { label: "3 · Media", short: "Media" },
-  2: { label: "2 · Baja", short: "Baja" },
-  1: { label: "1 · Opcional", short: "Opcional" },
-};
+const PRIORITY_TIERS: { value: 5 | 3 | 2; label: string }[] = [
+  { value: 5, label: "Alta" },
+  { value: 3, label: "Media" },
+  { value: 2, label: "Baja" },
+];
 
 function round1(n: number): number {
   return Math.round(n * 10) / 10;
@@ -37,6 +35,47 @@ function round1(n: number): number {
 
 function isDailyActivity(a: Activity): boolean {
   return a.kind === "anchor_daily";
+}
+
+function toPriorityTier(p: number): 5 | 3 | 2 {
+  if (p >= 4) return 5;
+  if (p === 3) return 3;
+  return 2;
+}
+
+function priorityLabel(p: number): string {
+  if (p >= 4) return "Alta";
+  if (p === 3) return "Media";
+  return "Baja";
+}
+
+function autoEnergy(priority: number, name: string): EnergyLevel {
+  const lower = name.toLowerCase();
+  if (lower.includes("dormir") || lower.includes("siesta")) return "rest";
+  if (priority >= 4) return "high";
+  if (priority === 3) return "medium";
+  return "low";
+}
+
+function buildBounds(rawH: number, isDaily: boolean, name: string, prevChunkMin?: number, prevChunkMax?: number) {
+  const targetMin = Math.min(WEEK_MINUTES, Math.max(15, Math.round((isDaily ? rawH * 7 : rawH) * 60)));
+  const minMin = isDaily
+    ? Math.max(15, Math.round(targetMin * 0.85))
+    : Math.max(30, Math.round(targetMin * 0.5));
+  const maxMin = Math.min(WEEK_MINUTES, Math.max(targetMin, Math.round(targetMin * 1.35)));
+  const chunkMin = isDaily
+    ? Math.max(15, Math.min(60, Math.round((rawH * 60) / (name.toLowerCase().includes("comer") ? 3 : 1))))
+    : Math.min(prevChunkMin || 30, Math.max(15, targetMin));
+  const chunkMax = isDaily
+    ? Math.max(chunkMin, Math.min(600, Math.round(rawH * 60 * 1.25)))
+    : Math.max(chunkMin, Math.min(prevChunkMax || 180, Math.max(60, targetMin)));
+  return {
+    target_min_week: targetMin,
+    min_min_week: Math.min(minMin, targetMin),
+    max_min_week: Math.max(maxMin, targetMin),
+    chunk_min: chunkMin,
+    chunk_max: chunkMax,
+  };
 }
 
 function ActivityCard({
@@ -52,6 +91,7 @@ function ActivityCard({
 }) {
   const daily = isDailyActivity(activity);
   const [editing, setEditing] = useState(false);
+  const [showMore, setShowMore] = useState(false);
   const [name, setName] = useState(activity.name);
   const [pillarId, setPillarId] = useState(activity.pillar_id);
   const [kind, setKind] = useState<ActivityKind>(activity.kind);
@@ -60,9 +100,10 @@ function ActivityCard({
       ? String(round1(activity.target_min_week / 60 / 7))
       : String(round1(activity.target_min_week / 60)),
   );
-  const [priority, setPriority] = useState(activity.priority);
+  const [priority, setPriority] = useState<5 | 3 | 2>(() => toPriorityTier(activity.priority));
   const [energy, setEnergy] = useState<EnergyLevel>(activity.energy);
   const [saving, setSaving] = useState(false);
+  const [stepping, setStepping] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [err, setErr] = useState<string | null>(null);
 
@@ -83,6 +124,29 @@ function ActivityCard({
     setKind(nextKind);
   };
 
+  const quickStep = async (deltaHours: number) => {
+    const baseH = daily ? activity.target_min_week / 60 / 7 : activity.target_min_week / 60;
+    const minH = daily ? 0.5 : 1;
+    const maxH = daily ? 16 : 80;
+    const nextH = round1(Math.min(maxH, Math.max(minH, baseH + deltaHours)));
+    if (nextH === round1(baseH)) return;
+    setStepping(true);
+    setErr(null);
+    try {
+      const bounds = buildBounds(nextH, daily, activity.name, activity.chunk_min, activity.chunk_max);
+      const updated = await apiRequest<Activity>(`/api/activities/${activity.id}`, {
+        method: "PATCH",
+        body: bounds,
+      });
+      setHoursInput(String(nextH));
+      onUpdated(updated);
+    } catch (error) {
+      setErr(errorMessage(error));
+    } finally {
+      setStepping(false);
+    }
+  };
+
   const save = async (e: FormEvent) => {
     e.preventDefault();
     const rawH = Number(hoursInput);
@@ -90,17 +154,7 @@ function ActivityCard({
       setErr("Ingresa un nombre y horas válidas.");
       return;
     }
-    const targetMin = Math.round((editIsDaily ? rawH * 7 : rawH) * 60);
-    const minMin = editIsDaily
-      ? Math.max(30, Math.round(targetMin * 0.85))
-      : Math.max(30, Math.round(targetMin * 0.5));
-    const maxMin = Math.min(WEEK_MINUTES, Math.max(targetMin, Math.round(targetMin * 1.35)));
-    const chunkMin = editIsDaily
-      ? Math.max(15, Math.min(60, Math.round((rawH * 60) / (name.toLowerCase().includes("comer") ? 3 : 1))))
-      : Math.min(activity.chunk_min || 30, Math.max(15, targetMin));
-    const chunkMax = editIsDaily
-      ? Math.max(chunkMin, Math.min(600, Math.round(rawH * 60 * 1.25)))
-      : Math.max(chunkMin, activity.chunk_max || 180);
+    const bounds = buildBounds(rawH, editIsDaily, name, activity.chunk_min, activity.chunk_max);
 
     setSaving(true);
     setErr(null);
@@ -111,13 +165,9 @@ function ActivityCard({
           name: name.trim(),
           pillar_id: pillarId,
           kind,
-          target_min_week: targetMin,
-          min_min_week: Math.min(minMin, targetMin),
-          max_min_week: maxMin,
           priority,
           energy,
-          chunk_min: chunkMin,
-          chunk_max: chunkMax,
+          ...bounds,
         },
       });
       onUpdated(updated);
@@ -153,25 +203,40 @@ function ActivityCard({
             <div className="act-card__title-row">
               <strong>{activity.name}</strong>
               <span className={`act-chip ${daily ? "act-chip--daily" : "act-chip--weekly"}`}>
-                {daily ? "Diaria" : activity.kind === "fixed_preferred" ? "Horario fijo" : "Semanal"}
+                {daily ? "Diaria" : "Semanal"}
               </span>
-              {pillar && <span className="act-card__pillar">{pillar.name}</span>}
+              <span className="act-card__pillar">{priorityLabel(activity.priority)}</span>
             </div>
-            <div className="act-card__sub">
-              {daily ? (
-                <>
-                  <strong className="act-hours-primary">{dailyHours} h/día</strong>
-                  <span className="muted"> · {weeklyHours} h/sem</span>
-                </>
-              ) : (
-                <strong className="act-hours-primary">{weeklyHours} h/sem</strong>
-              )}
-              <span className="muted"> · Prioridad {PRIORITY_META[activity.priority]?.short ?? activity.priority}</span>
-            </div>
+            {daily && (
+              <div className="act-card__sub muted" style={{ fontSize: "0.8rem" }}>
+                {weeklyHours} h/sem{pillar ? ` · ${pillar.name}` : ""}
+              </div>
+            )}
           </div>
         </div>
 
         <div className="act-card__actions">
+          <div className="act-stepper" aria-label={`Ajustar horas de ${activity.name}`}>
+            <button
+              type="button"
+              disabled={stepping}
+              onClick={() => void quickStep(daily ? -0.5 : -1)}
+              aria-label="Restar horas"
+            >
+              −
+            </button>
+            <span className="act-stepper__val">
+              {daily ? `${dailyHours}h/d` : `${weeklyHours}h/s`}
+            </span>
+            <button
+              type="button"
+              disabled={stepping}
+              onClick={() => void quickStep(daily ? 0.5 : 1)}
+              aria-label="Sumar horas"
+            >
+              +
+            </button>
+          </div>
           <button
             type="button"
             className="btn btn--ghost btn--sm"
@@ -191,6 +256,8 @@ function ActivityCard({
         </div>
       </div>
 
+      {err && !editing && <div className="notice notice--error" style={{ marginTop: 8 }}>{err}</div>}
+
       {editing && (
         <form className="act-card__edit" onSubmit={(e) => void save(e)}>
           {err && <div className="notice notice--error">{err}</div>}
@@ -207,14 +274,14 @@ function ActivityCard({
                   className={editIsDaily ? "is-active" : ""}
                   onClick={() => switchKind("anchor_daily")}
                 >
-                  Todos los días
+                  Diaria
                 </button>
                 <button
                   type="button"
                   className={!editIsDaily ? "is-active" : ""}
                   onClick={() => switchKind("flexible_deliverable")}
                 >
-                  Por semana
+                  Semanal
                 </button>
               </div>
             </div>
@@ -229,47 +296,55 @@ function ActivityCard({
                 onChange={(e) => setHoursInput(e.target.value)}
                 required
               />
-              {editIsDaily && Number(hoursInput) > 0 && (
-                <small className="muted">= {round1(Number(hoursInput) * 7)} h/sem</small>
-              )}
             </div>
             <div className="field">
-              <label>Área</label>
-              <select value={pillarId} onChange={(e) => setPillarId(Number(e.target.value))}>
-                {pillars.map((p) => (
-                  <option key={p.id} value={p.id}>
-                    {p.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="ux-inline-row">
-            <div className="field" style={{ flex: 1 }}>
               <label>Importancia</label>
-              <div className="prio-pills">
-                {[1, 2, 3, 4, 5].map((lvl) => (
+              <div className="prio-tier-group">
+                {PRIORITY_TIERS.map((t) => (
                   <button
-                    key={lvl}
+                    key={t.value}
                     type="button"
-                    className={`prio-pill${priority === lvl ? " is-active" : ""}`}
-                    onClick={() => setPriority(lvl)}
+                    className={`prio-tier-btn${priority === t.value ? " is-active" : ""}`}
+                    onClick={() => setPriority(t.value)}
                   >
-                    {lvl}
+                    {t.label}
                   </button>
                 ))}
               </div>
             </div>
-            <div className="field" style={{ flex: 1 }}>
-              <label>Momento ideal</label>
-              <select value={energy} onChange={(e) => setEnergy(e.target.value as EnergyLevel)}>
-                <option value="high">Mañana (alta energía)</option>
-                <option value="medium">Cualquier hora del día</option>
-                <option value="low">Tarde / noche</option>
-                <option value="rest">Descanso / noche</option>
-              </select>
-            </div>
+          </div>
+
+          <div className="advanced-toggle">
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => setShowMore((v) => !v)}
+            >
+              {showMore ? "▾ Ocultar opciones" : "▸ Más opciones (área y horario ideal)"}
+            </button>
+            {showMore && (
+              <div className="ux-form-grid" style={{ marginTop: 10 }}>
+                <div className="field">
+                  <label>Área</label>
+                  <select value={pillarId} onChange={(e) => setPillarId(Number(e.target.value))}>
+                    {pillars.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div className="field">
+                  <label>Horario ideal</label>
+                  <select value={energy} onChange={(e) => setEnergy(e.target.value as EnergyLevel)}>
+                    <option value="high">Mañana (alta energía)</option>
+                    <option value="medium">Cualquier hora</option>
+                    <option value="low">Tarde / noche</option>
+                    <option value="rest">Descanso</option>
+                  </select>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="ux-form-foot">
@@ -277,7 +352,7 @@ function ActivityCard({
               Cancelar
             </button>
             <button type="submit" className="btn btn--primary btn--sm" disabled={saving}>
-              {saving ? "Guardando…" : "Guardar cambios"}
+              {saving ? "Guardando…" : "Guardar"}
             </button>
           </div>
         </form>
@@ -295,13 +370,13 @@ export default function ObjetivosScreen() {
   const [filter, setFilter] = useState<"all" | "daily" | "weekly">("all");
   const [showAdd, setShowAdd] = useState(false);
 
-  // Estado del formulario simplificado "Nueva actividad"
+  // Formulario ultra-simple "Nueva actividad"
   const [newName, setNewName] = useState("");
   const [newFreq, setNewFreq] = useState<"daily" | "weekly">("weekly");
   const [newHours, setNewHours] = useState("4");
-  const [newPriority, setNewPriority] = useState(4);
+  const [newPriority, setNewPriority] = useState<5 | 3 | 2>(5);
   const [newPillarId, setNewPillarId] = useState<number>(0);
-  const [newEnergy, setNewEnergy] = useState<EnergyLevel>("medium");
+  const [newEnergy, setNewEnergy] = useState<EnergyLevel | "auto">("auto");
   const [newKind, setNewKind] = useState<ActivityKind>("flexible_deliverable");
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -384,16 +459,14 @@ export default function ObjetivosScreen() {
     }
 
     const isDaily = newFreq === "daily";
-    const effKind: ActivityKind = isDaily ? "anchor_daily" : newKind === "anchor_daily" ? "flexible_deliverable" : newKind;
-    const targetMin = Math.round((isDaily ? hoursNum * 7 : hoursNum) * 60);
-    const minMin = isDaily
-      ? Math.max(15, Math.round(targetMin * 0.85))
-      : Math.max(30, Math.round(targetMin * 0.5));
-    const maxMin = Math.min(WEEK_MINUTES, Math.max(targetMin, Math.round(targetMin * 1.4)));
-    const chunkMin = isDaily ? Math.max(15, Math.min(60, Math.round(hoursNum * 60))) : 30;
-    const chunkMax = isDaily
-      ? Math.max(chunkMin, Math.min(600, Math.round(hoursNum * 60 * 1.25)))
-      : Math.max(60, Math.min(180, targetMin));
+    const effKind: ActivityKind = isDaily
+      ? "anchor_daily"
+      : newKind === "anchor_daily"
+        ? "flexible_deliverable"
+        : newKind;
+    const effEnergy: EnergyLevel =
+      newEnergy === "auto" ? autoEnergy(newPriority, newName) : newEnergy;
+    const bounds = buildBounds(hoursNum, isDaily, newName);
 
     setCreating(true);
     setFormErr(null);
@@ -403,20 +476,17 @@ export default function ObjetivosScreen() {
         body: {
           name: newName.trim(),
           pillar_id: newPillarId || pillars[0].id,
-          min_min_week: Math.min(minMin, targetMin),
-          target_min_week: targetMin,
-          max_min_week: maxMin,
           priority: newPriority,
           kind: effKind,
-          energy: newEnergy,
-          chunk_min: chunkMin,
-          chunk_max: chunkMax,
+          energy: effEnergy,
           active: true,
+          ...bounds,
         },
       });
       setActivities((prev) => [...prev, created]);
       setNewName("");
       setNewHours(newFreq === "daily" ? "1" : "4");
+      setNewEnergy("auto");
       setShowAdd(false);
     } catch (err) {
       setFormErr(errorMessage(err));
@@ -435,7 +505,7 @@ export default function ObjetivosScreen() {
         <div>
           <h1>Mis actividades</h1>
           <p className="muted">
-            Define tus rutinas diarias y tus metas semanales. Luego genera tu horario con un clic.
+            Ajusta tus horas con − / + o agrega actividades en segundos.
           </p>
         </div>
         <div className="ux-header-actions">
@@ -444,7 +514,7 @@ export default function ObjetivosScreen() {
             className="btn btn--primary"
             onClick={() => setShowAdd((v) => !v)}
           >
-            {showAdd ? "Cerrar formulario" : "+ Nueva actividad"}
+            {showAdd ? "Cerrar" : "+ Nueva actividad"}
           </button>
           <Link to="/pareto" className="btn">
             Planificar horario →
@@ -454,20 +524,19 @@ export default function ObjetivosScreen() {
 
       {error && <div className="notice notice--error">{error}</div>}
 
-      {/* Barra visual de presupuesto semanal (168 h) */}
       <section className="budget-card">
         <div className="budget-card__top">
           <div className="budget-card__title">
-            <strong>Presupuesto de tu semana (168 h)</strong>
+            <strong>Tu semana (168 h)</strong>
             <InfoBubble
               label="Presupuesto semanal"
-              text={`Tu semana tiene 168 h. Reservamos ${bufferPct}% (${bufferHoursApprox} h) para pausas e imprevistos. Aquí ves cuánto ocupa tu rutina diaria (dormir/comer) y cuánto dedicas a tus metas.`}
+              text={`Reservamos ${bufferPct}% (${bufferHoursApprox} h) para pausas e imprevistos.`}
             />
           </div>
           <span className={`budget-pill ${overbooked ? "budget-pill--warn" : "budget-pill--ok"}`}>
             {overbooked
               ? `+${formatHours(totalTargetMin - capacityMin)} sobre el límite`
-              : `${formatHours(capacityMin - totalTargetMin)} disponibles`}
+              : `${formatHours(capacityMin - totalTargetMin)} libres`}
           </span>
         </div>
 
@@ -478,26 +547,22 @@ export default function ObjetivosScreen() {
 
         <div className="budget-legend">
           <span>
-            <i className="dot dot--routine" /> Rutina diaria: <strong>{formatHours(dailyMin)}</strong>{" "}
-            <small className="muted">(~{round1(dailyMin / 60 / 7)} h/día)</small>
+            <i className="dot dot--routine" /> Diarias: <strong>{formatHours(dailyMin)}</strong>
           </span>
           <span>
-            <i className="dot dot--active" /> Metas y actividades: <strong>{formatHours(weeklyTaskMin)}</strong>{" "}
-            <small className="muted">(~{round1(weeklyTaskMin / 60 / 7)} h/día)</small>
+            <i className="dot dot--active" /> Semanales: <strong>{formatHours(weeklyTaskMin)}</strong>
           </span>
           <span>
-            <i className="dot dot--free" /> Margen reservado: <strong>{bufferHoursApprox} h</strong>
+            <i className="dot dot--free" /> Margen: <strong>{bufferHoursApprox} h</strong>
           </span>
         </div>
       </section>
 
-      {/* Formulario simplificado de creación arriba (Progressive Disclosure) */}
       {showAdd && (
         <section className="add-drawer" aria-label="Crear nueva actividad">
           <div className="add-drawer__head">
             <h2>Nueva actividad</h2>
             <div className="template-chips">
-              <span className="muted" style={{ fontSize: "0.8rem" }}>Rápido:</span>
               {TEMPLATES.map((tpl) => (
                 <button
                   key={tpl.label}
@@ -516,7 +581,7 @@ export default function ObjetivosScreen() {
 
             <div className="ux-form-grid">
               <div className="field">
-                <label htmlFor="new-act-name">¿Qué quieres hacer?</label>
+                <label htmlFor="new-act-name">Actividad</label>
                 <input
                   id="new-act-name"
                   placeholder="Ej. Matemáticas, Gimnasio, Inglés…"
@@ -528,7 +593,7 @@ export default function ObjetivosScreen() {
               </div>
 
               <div className="field">
-                <label>¿Con qué frecuencia?</label>
+                <label>Frecuencia</label>
                 <div className="seg-control">
                   <button
                     type="button"
@@ -539,7 +604,7 @@ export default function ObjetivosScreen() {
                       if (Number(newHours) > 12) setNewHours("1");
                     }}
                   >
-                    Todos los días
+                    Diaria
                   </button>
                   <button
                     type="button"
@@ -549,7 +614,7 @@ export default function ObjetivosScreen() {
                       setNewKind("flexible_deliverable");
                     }}
                   >
-                    Horas a la semana
+                    Semanal
                   </button>
                 </div>
               </div>
@@ -582,41 +647,19 @@ export default function ObjetivosScreen() {
                     ))}
                   </div>
                 </div>
-                {newFreq === "daily" && Number(newHours) > 0 && (
-                  <small className="muted">Equivale a {round1(Number(newHours) * 7)} h/sem</small>
-                )}
-              </div>
-            </div>
-
-            <div className="ux-inline-row">
-              <div className="field" style={{ flex: 1 }}>
-                <label>Área</label>
-                <div className="pillar-chips">
-                  {pillars.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      className={`pillar-chip${newPillarId === p.id ? " is-active" : ""}`}
-                      onClick={() => setNewPillarId(p.id)}
-                    >
-                      <span className="pillar-chip__dot" style={{ background: p.color }} />
-                      {p.name}
-                    </button>
-                  ))}
-                </div>
               </div>
 
               <div className="field">
-                <label>Importancia ({PRIORITY_META[newPriority]?.short})</label>
-                <div className="prio-pills">
-                  {[1, 2, 3, 4, 5].map((lvl) => (
+                <label>Importancia</label>
+                <div className="prio-tier-group">
+                  {PRIORITY_TIERS.map((t) => (
                     <button
-                      key={lvl}
+                      key={t.value}
                       type="button"
-                      className={`prio-pill${newPriority === lvl ? " is-active" : ""}`}
-                      onClick={() => setNewPriority(lvl)}
+                      className={`prio-tier-btn${newPriority === t.value ? " is-active" : ""}`}
+                      onClick={() => setNewPriority(t.value)}
                     >
-                      {lvl}
+                      {t.label}
                     </button>
                   ))}
                 </div>
@@ -629,32 +672,46 @@ export default function ObjetivosScreen() {
                 className="link-button"
                 onClick={() => setShowAdvanced((v) => !v)}
               >
-                {showAdvanced ? "▾ Ocultar ajustes avanzados" : "▸ Ajustes avanzados (energía y tipo)"}
+                {showAdvanced ? "▾ Ocultar opciones" : "▸ Más opciones (área, horario ideal)"}
               </button>
               {showAdvanced && (
                 <div className="ux-form-grid" style={{ marginTop: 12 }}>
                   <div className="field">
-                    <label>Mejor momento del día</label>
+                    <label>Área</label>
+                    <select
+                      value={newPillarId}
+                      onChange={(e) => setNewPillarId(Number(e.target.value))}
+                    >
+                      {pillars.map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="field">
+                    <label>Horario ideal</label>
                     <select
                       value={newEnergy}
-                      onChange={(e) => setNewEnergy(e.target.value as EnergyLevel)}
+                      onChange={(e) => setNewEnergy(e.target.value as EnergyLevel | "auto")}
                     >
-                      <option value="high">Mañana (alta concentración)</option>
-                      <option value="medium">Cualquier momento del día</option>
-                      <option value="low">Tarde / noche (baja carga mental)</option>
+                      <option value="auto">Automático (según importancia)</option>
+                      <option value="high">Mañana (alta energía)</option>
+                      <option value="medium">Cualquier hora</option>
+                      <option value="low">Tarde / noche</option>
                       <option value="rest">Descanso</option>
                     </select>
                   </div>
                   {newFreq === "weekly" && (
                     <div className="field">
-                      <label>Comportamiento en calendario</label>
+                      <label>Tipo</label>
                       <select
                         value={newKind}
                         onChange={(e) => setNewKind(e.target.value as ActivityKind)}
                       >
-                        <option value="flexible_deliverable">Meta con avance semanal</option>
-                        <option value="fixed_preferred">Horario fijo / preferido</option>
-                        <option value="flexible_bucket">Flexible sin meta estricta</option>
+                        <option value="flexible_deliverable">Flexible (con meta)</option>
+                        <option value="fixed_preferred">Horario fijo</option>
+                        <option value="flexible_bucket">Opcional</option>
                       </select>
                     </div>
                   )}
@@ -667,14 +724,13 @@ export default function ObjetivosScreen() {
                 Cancelar
               </button>
               <button type="submit" className="btn btn--primary" disabled={creating}>
-                {creating ? "Agregando…" : "Guardar actividad"}
+                {creating ? "Guardando…" : "Agregar"}
               </button>
             </div>
           </form>
         </section>
       )}
 
-      {/* Filtros y listado limpio */}
       <section className="section">
         <div className="list-toolbar">
           <div className="seg-control seg-control--compact">
@@ -706,7 +762,7 @@ export default function ObjetivosScreen() {
           <div className="skeleton" style={{ height: 220 }} />
         ) : filtered.length === 0 ? (
           <div className="empty">
-            <p className="muted">No hay actividades en esta categoría.</p>
+            <p className="muted">No hay actividades aquí todavía.</p>
             <button type="button" className="btn btn--primary" onClick={() => setShowAdd(true)}>
               + Agregar actividad
             </button>

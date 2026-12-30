@@ -713,3 +713,184 @@
     grid-template-columns: 1fr;
   }
 }
+
+/* ── Check-in simple y controles rápidos ── */
+.habit-slot-pills {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.habit-slot-pill {
+  padding: 7px 6px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--color-rule-strong);
+  background: var(--color-surface);
+  color: var(--color-ink-2);
+  font-size: var(--text-xs);
+  font-weight: 500;
+  cursor: pointer;
+  transition: background var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease), border-color var(--dur-fast) var(--ease);
+}
+
+.habit-slot-pill.is-active {
+  background: var(--color-ink);
+  border-color: var(--color-ink);
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.habit-mood-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.habit-mood-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--color-rule-strong);
+  background: var(--color-surface);
+  color: var(--color-ink);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color var(--dur-fast) var(--ease), background var(--dur-fast) var(--ease);
+}
+
+.habit-mood-btn strong {
+  font-size: var(--text-sm);
+}
+
+.habit-mood-btn span {
+  font-size: 11px;
+  color: var(--color-ink-3);
+}
+
+.habit-mood-btn.is-active {
+  border-color: var(--color-accent);
+  background: var(--color-accent-soft);
+}
+
+.habit-mood-btn.is-active strong {
+  color: var(--color-accent);
+}
+
+.habit-card-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.habit-details-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--color-rule);
+}
+
+.habit-recent-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.habit-recent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: var(--radius-pill);
+  background: var(--color-bg);
+  border: 1px solid var(--color-rule);
+  font-size: 11px;
+  color: var(--color-ink-2);
+}
+
+.habit-recent-chip button {
+  border: none;
+  background: transparent;
+  color: var(--color-ink-3);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.habit-recent-chip button:hover {
+  color: var(--color-danger);
+}
+
+.prio-tier-group {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.prio-tier-btn {
+  padding: 7px 8px;
+  border-radius: 8px;
+  border: 1px solid #e7e5e4;
+  background: #ffffff;
+  color: #44403c;
+  font-size: 0.85rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.prio-tier-btn.is-active {
+  background: #1c1917;
+  border-color: #1c1917;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.act-stepper {
+  display: inline-flex;
+  align-items: center;
+  border: 1px solid #e7e5e4;
+  border-radius: 8px;
+  background: #fafaf9;
+  overflow: hidden;
+}
+
+.act-stepper button {
+  width: 28px;
+  height: 28px;
+  border: none;
+  background: transparent;
+  color: #1c1917;
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.act-stepper button:hover:not(:disabled) {
+  background: #e7e5e4;
+}
+
+.act-stepper__val {
+  min-width: 52px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: #1c1917;
+  padding: 0 4px;
+}
+
+@media (max-width: 640px) {
+  .habit-slot-pills {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .habit-mood-grid {
+    grid-template-columns: 1fr;
+  }
+}

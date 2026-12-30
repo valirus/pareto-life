@@ -82,15 +82,45 @@ export default function DashboardScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  // Registro rápido de hábitos y energía
+  // Registro rápido de hábitos y energía (modo simple 2 clics)
   const [logSlot, setLogSlot] = useState<HabitSlot>(currentSlot);
+  const [logPreset, setLogPreset] = useState<"high" | "normal" | "low">("high");
+  const [showHabitDetails, setShowHabitDetails] = useState(false);
   const [logActivityId, setLogActivityId] = useState<string>("");
-  const [logEnergy, setLogEnergy] = useState<number>(4);
-  const [logFocus, setLogFocus] = useState<number>(4);
+  const [logEnergy, setLogEnergy] = useState<number>(5);
+  const [logFocus, setLogFocus] = useState<number>(5);
   const [logCompleted, setLogCompleted] = useState<boolean>(true);
   const [logNote, setLogNote] = useState<string>("");
   const [savingLog, setSavingLog] = useState(false);
   const [logNotice, setLogNotice] = useState<string | null>(null);
+
+  const selectPreset = (preset: "high" | "normal" | "low") => {
+    setLogPreset(preset);
+    if (preset === "high") {
+      setLogEnergy(5);
+      setLogFocus(5);
+      setLogCompleted(true);
+    } else if (preset === "normal") {
+      setLogEnergy(3);
+      setLogFocus(3);
+      setLogCompleted(true);
+    } else {
+      setLogEnergy(2);
+      setLogFocus(2);
+      setLogCompleted(false);
+    }
+  };
+
+  const deleteHabitLog = async (id: number) => {
+    try {
+      await apiRequest(`/api/habits/logs/${id}`, { method: "DELETE" });
+      setRecentLogs((prev) => prev.filter((l) => l.id !== id));
+      const fresh = await apiRequest<HabitInsights>("/api/habits/insights").catch(() => null);
+      if (fresh) setInsights(fresh);
+    } catch (err) {
+      setLogNotice(errorMessage(err));
+    }
+  };
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -289,119 +319,163 @@ export default function DashboardScreen() {
         </div>
       </section>
 
-      {/* Bloque de aprendizaje de hábitos + Consejos IA */}
+      {/* Bloque simplificado de hábitos + Curva IA */}
       <section className="habit-grid">
         <form className="dash-card habit-form" onSubmit={(e) => void submitHabitLog(e)}>
           <div className="dash-card__head">
             <h3 className="inline-label">
-              Registrar cómo rendiste hoy
-              <InfoBubble label="Aprendizaje de hábitos" text="Cada entrada enseña al modelo en qué momentos del día tienes más energía y enfoque. Cuando vuelves a generar tu calendario, el algoritmo cruza tus prioridades con estos picos."/>
+              ¿Cómo rendiste hoy?
+              <InfoBubble label="Check-in rápido" text="Con 2 clics enseñas al sistema cuándo rindes mejor. Luego tu calendario ubica automáticamente tus tareas clave en esas horas."/>
             </h3>
-          </div>
-
-          <div className="habit-form__row">
-            <div className="field">
-              <label htmlFor="habit-slot">Etapa del día</label>
-              <select
-                id="habit-slot"
-                value={logSlot}
-                onChange={(e) => setLogSlot(e.target.value as HabitSlot)}
-              >
-                {SLOT_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label} ({o.range})
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="field">
-              <label htmlFor="habit-act">Actividad (opcional)</label>
-              <select
-                id="habit-act"
-                value={logActivityId}
-                onChange={(e) => setLogActivityId(e.target.value)}
-              >
-                <option value="">En general</option>
-                {activeActivities.map((a) => (
-                  <option key={a.id} value={a.id}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="habit-form__scales">
-            <div>
-              <span className="label">Energía ({logEnergy}/5)</span>
-              <div className="scale-pills" role="group" aria-label="Nivel de energía">
-                {[1, 2, 3, 4, 5].map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    className={`scale-pill${logEnergy === n ? " active" : ""}`}
-                    onClick={() => setLogEnergy(n)}
-                  >
-                    {n}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div>
-              <span className="label">Enfoque ({logFocus}/5)</span>
-              <div className="scale-pills" role="group" aria-label="Nivel de enfoque">
-                {[1, 2, 3, 4, 5].map((n) => (
-                  <button
-                    key={n}
-                    type="button"
-                    className={`scale-pill${logFocus === n ? " active" : ""}`}
-                    onClick={() => setLogFocus(n)}
-                  >
-                    {n}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="habit-form__row">
-            <input
-              placeholder="Nota breve (ej. rendí genial antes de almorzar…)"
-              value={logNote}
-              maxLength={300}
-              onChange={(e) => setLogNote(e.target.value)}
-            />
-            <label className="habit-check">
-              <input
-                type="checkbox"
-                checked={logCompleted}
-                onChange={(e) => setLogCompleted(e.target.checked)}
-              />
-              <span>Cumplí</span>
-            </label>
-          </div>
-
-          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10 }}>
             <span className="muted" style={{ fontSize: "var(--text-xs)" }}>
-              {recentLogs.length > 0
-                ? `${insights?.total_logs ?? recentLogs.length} registros guardados`
-                : "Empieza con tu primer registro"}
+              {insights?.total_logs ?? recentLogs.length} reg.
             </span>
+          </div>
+
+          <div className="habit-slot-pills" role="group" aria-label="Momento del día">
+            {SLOT_OPTIONS.map((o) => (
+              <button
+                key={o.value}
+                type="button"
+                className={`habit-slot-pill${logSlot === o.value ? " is-active" : ""}`}
+                onClick={() => setLogSlot(o.value)}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="habit-mood-grid" role="group" aria-label="Nivel de rendimiento">
+            {(
+              [
+                { id: "high", title: "Alto", sub: "Con energía y foco" },
+                { id: "normal", title: "Normal", sub: "Ritmo estable" },
+                { id: "low", title: "Bajo", sub: "Cansado o distraído" },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                className={`habit-mood-btn habit-mood-btn--${opt.id}${logPreset === opt.id ? " is-active" : ""}`}
+                onClick={() => selectPreset(opt.id)}
+              >
+                <strong>{opt.title}</strong>
+                <span>{opt.sub}</span>
+              </button>
+            ))}
+          </div>
+
+          <div className="habit-card-foot">
+            <button
+              type="button"
+              className="link-button"
+              onClick={() => setShowHabitDetails((v) => !v)}
+            >
+              {showHabitDetails ? "▾ Ocultar detalle" : "+ Actividad o nota (opcional)"}
+            </button>
             <button type="submit" className="btn btn--primary btn--sm" disabled={savingLog}>
-              {savingLog ? "Guardando…" : "Guardar entrada"}
+              {savingLog ? "Guardando…" : "Guardar"}
             </button>
           </div>
+
+          {showHabitDetails && (
+            <div className="habit-details-box">
+              <div className="habit-form__row">
+                <select
+                  aria-label="Actividad"
+                  value={logActivityId}
+                  onChange={(e) => setLogActivityId(e.target.value)}
+                >
+                  <option value="">General del día</option>
+                  {activeActivities.map((a) => (
+                    <option key={a.id} value={a.id}>
+                      {a.name}
+                    </option>
+                  ))}
+                </select>
+                <label className="habit-check">
+                  <input
+                    type="checkbox"
+                    checked={logCompleted}
+                    onChange={(e) => setLogCompleted(e.target.checked)}
+                  />
+                  <span>Cumplí lo planeado</span>
+                </label>
+              </div>
+              <input
+                placeholder="Nota breve (ej. rendí mejor sin celular…)"
+                value={logNote}
+                maxLength={300}
+                onChange={(e) => setLogNote(e.target.value)}
+              />
+              <div className="habit-form__scales">
+                <div>
+                  <span className="label">Energía ({logEnergy}/5)</span>
+                  <div className="scale-pills">
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        className={`scale-pill scale-pill--sm${logEnergy === n ? " active" : ""}`}
+                        onClick={() => setLogEnergy(n)}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <span className="label">Enfoque ({logFocus}/5)</span>
+                  <div className="scale-pills">
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        className={`scale-pill scale-pill--sm${logFocus === n ? " active" : ""}`}
+                        onClick={() => setLogFocus(n)}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
+
           {logNotice && <div className="notice notice--ok">{logNotice}</div>}
+
+          {recentLogs.length > 0 && (
+            <div className="habit-recent-strip">
+              {recentLogs.slice(0, 3).map((l) => {
+                const slotLbl = SLOT_OPTIONS.find((s) => s.value === l.slot)?.label ?? l.slot;
+                return (
+                  <span key={l.id} className="habit-recent-chip">
+                    <span>
+                      {slotLbl} · {l.energy_level}/5{l.activity_name ? ` · ${l.activity_name}` : ""}
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Eliminar registro"
+                      onClick={() => void deleteHabitLog(l.id)}
+                    >
+                      ×
+                    </button>
+                  </span>
+                );
+              })}
+            </div>
+          )}
         </form>
 
         <section className="dash-card habit-insights">
           <div className="dash-card__head">
             <h3 className="inline-label">
-              Tus picos de energía y consejos
-              <InfoBubble label="Curva de energía + IA" text="Muestra tu energía promedio en cada etapa del día. Al generar un calendario en Planificar, tus metas de alta prioridad se acomodan automáticamente en tu franja pico."/>
+              Tu curva de energía
+              <InfoBubble label="Curva de energía + IA" text="Aprende tus horas con más energía y las usa al armar tu horario."/>
             </h3>
             <span className={`badge ${insights?.is_personalized ? "badge--ok" : "badge--neutral"}`}>
-              {insights?.is_personalized ? "Personalizado" : "Curva base"}
+              {insights?.is_personalized ? "Aprendido" : "Base"}
             </span>
           </div>
 
@@ -431,17 +505,14 @@ export default function DashboardScreen() {
               <p className="habit-summary">{insights.summary}</p>
               {insights.tips.length > 0 && (
                 <ul className="habit-tips">
-                  {insights.tips.map((tip, i) => (
+                  {insights.tips.slice(0, 2).map((tip, i) => (
                     <li key={i}>{tip}</li>
                   ))}
                 </ul>
               )}
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 4 }}>
                 <Link className="btn btn--sm" to="/pareto">
-                  Re-generar horario con mis picos →
-                </Link>
-                <Link className="btn btn--ghost btn--sm" to="/asistente">
-                  Preguntar al asistente
+                  Aplicar a mi horario →
                 </Link>
               </div>
             </>
