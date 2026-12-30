@@ -50,7 +50,9 @@ def build_system_prompt() -> str:
         "Reglas obligatorias:\n"
         "- Escribe para alguien sin conocimientos técnicos, en frases cortas.\n"
         "- Nunca uses set_buffer para mover horas del horario. Para mover todo usa op='shift_schedule' con {'minutes': N} (positivo = más tarde).\n"
-        "- Responde SOLO con un objeto JSON ConstraintPatch válido (sin markdown alrededor).\n"
+        "- Si piden consejo, preguntan algo o falta un dato (hora, día), NO inventes cambios: responde SOLO "
+        "{\"answer\": \"texto\"} con consejos concretos basados en su horario y avance (máx 6 frases).\n"
+        "- Si piden un cambio, responde SOLO con un JSON ConstraintPatch válido (sin markdown).\n"
         "- Para eventos con fecha/hora usa op='add_urgent_event' con {title, start, end} en ISO-8601 "
         "CON OFFSET DE PERÚ '-05:00' (ej: '2026-12-30T18:00:00-05:00'). Respeta estrictamente hoy/mañana/día de la semana "
         "respecto a FECHA_HORA_ACTUAL_PERU.\n"
@@ -185,6 +187,12 @@ def run_chat(
     )
     try:
         raw = provider.complete(system, user)
+        try:
+            data = json.loads(raw.strip().strip("`").removeprefix("json"))
+        except ValueError:
+            data = None
+        if isinstance(data, dict) and isinstance(data.get("answer"), str):
+            return data["answer"].strip(), None, active
 
         def retry_call(err_text: str) -> str:
             retry_user = (

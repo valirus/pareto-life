@@ -23,7 +23,8 @@ class GeminiProvider(Provider):
         payload = {
             "systemInstruction": {"parts": [{"text": system}]},
             "contents": [{"role": "user", "parts": [{"text": user}]}],
-            "generationConfig": {"temperature": 0, "maxOutputTokens": 4096},
+            "generationConfig": {"temperature": 0, "maxOutputTokens": 4096,
+                                 "responseMimeType": "application/json"},
         }
         try:
             resp = httpx.post(

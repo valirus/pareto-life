@@ -97,12 +97,23 @@ def chat(
                 ops=[{"op": "shift_schedule", "value": {"minutes": delta}, "reason": "Lo pediste tú"}],
             )
     else:
+        history = list(db.scalars(select(ChatMessage).where(ChatMessage.user_id == user.id)
+                                  .order_by(ChatMessage.id.desc()).limit(6)))[::-1]
+        done = {}
+        for b in blocks or []:
+            total = done.setdefault(b["name"], [0, 0])
+            total[0] += bool(b.get("done"))
+            total[1] += 1
+        context = "\nAVANCE (bloques hechos/planeados en 14 días): " + ", ".join(
+            f"{n} {d}/{t}" for n, (d, t) in done.items())
+        context += "\nCONVERSACIÓN PREVIA:\n" + "\n".join(
+            f"{m.role}: {m.content[:300]}" for m in history)
         reply, patch, provider = run_chat(
             message,
             activities,
             sprint.start_date if sprint is not None else None,
             timezone_name=tz_name,
-            habit_context=format_habit_context(db, user.id),
+            habit_context=format_habit_context(db, user.id) + context,
             sprint_blocks=sprint.blocks_json if sprint is not None else None,
             overhead_context=(
                 lambda ov: {"buffer_pct": ov.buffer_pct, "fixed_overhead_min_week": ov.fixed_overhead_min_week}

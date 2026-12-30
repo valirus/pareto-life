@@ -28,7 +28,7 @@ interface ChatItem {
 const SUGGESTIONS = [
   "Empieza todo 1 hora más tarde",
   "Tengo un examen mañana de 10 a 12",
-  "Quiero descansar más",
+  "¿Cómo voy y qué mejoro?",
   "Quiero menos Ocio",
 ];
 
@@ -102,10 +102,11 @@ export default function AsistenteScreen() {
         method: "POST",
         body,
       });
+      const replyId = nextId.current++;
       setMessages((prev) => [
         ...prev,
         {
-          id: nextId.current++,
+          id: replyId,
           role: "assistant",
           content: response.reply,
           patch: response.patch,
@@ -117,6 +118,14 @@ export default function AsistenteScreen() {
           busy: null,
         },
       ]);
+      if (response.patch_id) {
+        // Vista previa automática: ver qué cambia antes de aplicar
+        const simulation = await apiRequest<SimulateResponse>(
+          `/api/ai/patches/${response.patch_id}/simulate`,
+          { method: "POST" },
+        );
+        updateMessage(replyId, (m) => ({ ...m, simulation }));
+      }
     } catch (err) {
       setMessages((prev) => [
         ...prev,
@@ -197,6 +206,16 @@ export default function AsistenteScreen() {
               ))}
             </ul>
           </div>
+        )}
+        {Array.isArray(summary.changes) && (
+          <>
+            <strong>Qué cambia</strong>
+            <ul>
+              {(summary.changes as string[]).map((line) => (
+                <li key={line}>{line}</li>
+              ))}
+            </ul>
+          </>
         )}
         <DiffTable
           rows={sim.diff_preview}

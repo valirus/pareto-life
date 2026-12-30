@@ -278,6 +278,23 @@ def _plan_days(
             if max_long_per_day is not None and len(long_by_day[d]) > max_long_per_day:
                 model.add(sum(long_by_day[d]) <= max_long_per_day)
 
+        # Repartir: mitad por semana y, si se puede, una sesión por día
+        spread = []
+        for acts in blocks_by_spec.values():
+            flex = [b for b in acts if b.is_day]
+            if len(flex) < 2:
+                continue
+            for w in (0, 1):
+                over = model.new_int_var(0, len(flex), "")
+                model.add(over >= sum(b.is_day[d] for b in flex for d in range(w * 7, w * 7 + 7)) - (len(flex) + 1) // 2)
+                spread.append(10 * over)
+            for d in range(14):
+                extra = model.new_int_var(0, len(flex), "")
+                model.add(extra >= sum(b.is_day[d] for b in flex) - 1)
+                spread.append(3 * extra)
+        if spread:
+            model.minimize(sum(spread))
+
         if _mode == "fixed" and not used_fixed:
             return None
         solver = cp_model.CpSolver()
@@ -320,7 +337,9 @@ def _schedule_times(
     time_limit: float,
     num_search_workers: int,
     energy_profile: dict[str, float] | None = None,
+    preferred_tod: dict[int, int] | None = None,
 ):
+    anchors = dict(preferred_tod or {})
     profile = energy_profile or DEFAULT_ENERGY_PROFILE
     model = cp_model.CpModel()
     scheduled: list[_ScheduledBlock] = []
@@ -401,6 +420,18 @@ def _schedule_times(
             if stage_bools:
                 model.add_exactly_one(stage_bools)
 
+        # Horas en punto o cuartos, y misma hora cada día
+        if not _is_dormir(spec) and not _is_comer(spec):
+            if energy_hard:
+                quarter = model.new_int_var(0, 16 * 96, "")
+                model.add(start == 15 * quarter)
+            anchor = anchors.get(spec.id)
+            if anchor is None:
+                anchor = anchors[spec.id] = model.new_int_var(0, 1439, "")
+            gap = model.new_int_var(0, 1440, "")
+            model.add_abs_equality(gap, start - day_base - anchor)
+            objective_terms.append(gap)
+
         if spec.kind == "fixed_preferred":
             slots = list(spec.fixed_slots or [])
             if not slots and spec.name.strip().lower() in {"congregación", "congregacion"}:
@@ -445,7 +476,7 @@ def _schedule_times(
 
     solver = cp_model.CpSolver()
     solver.parameters.random_seed = 42
-    solver.parameters.max_time_in_seconds = time_limit
+    solver.parameters.max_time_in_seconds = min(time_limit, 6.0)
     solver.parameters.num_search_workers = num_search_workers
     status = solver.solve(model)
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
@@ -483,6 +514,7 @@ def _generate_exact(
     time_limit: float = 15.0,
     num_search_workers: int = 1,
     energy_profile: dict[str, float] | None = None,
+    preferred_tod: dict[int, int] | None = None,
 ) -> dict:
     profile = energy_profile or DEFAULT_ENERGY_PROFILE
     blocked: list[tuple[int, int]] = list(blocked_intervals or [])
@@ -504,12 +536,12 @@ def _generate_exact(
     def _try_schedule(day_plans: list[_PlanBlock]):
         relaxed = False
         s, st, sched = _schedule_times(
-            day_plans, start_date, blocked, True, time_limit, num_search_workers, energy_profile=profile
+            day_plans, start_date, blocked, True, time_limit, num_search_workers, energy_profile=profile, preferred_tod=preferred_tod
         )
         if not sched and st in (cp_model.INFEASIBLE, cp_model.MODEL_INVALID):
             relaxed = True
             s, st, sched = _schedule_times(
-                day_plans, start_date, blocked, False, time_limit, num_search_workers, energy_profile=profile
+                day_plans, start_date, blocked, False, time_limit, num_search_workers, energy_profile=profile, preferred_tod=preferred_tod
             )
         return s, st, sched, relaxed
 

@@ -30,6 +30,8 @@ from app.services.diff_service import build_diff
 from app.services.reoptimize_service import CrisisError, parse_crisis
 from app.services.seed_service import PILLAR_COLORS
 from app.services.shift_service import shift_blocks
+from app.services.plan_changes import carry_over, describe_changes, preferred_tod
+from app.services.habit_service import compute_energy_profile
 
 DEFAULT_TZ = "America/Lima"
 
@@ -398,12 +400,32 @@ def _allocations_from_sprint(sprint: Sprint | None) -> dict[int, int]:
     return out
 
 
+def _keep_allocations(specs, prev, patch, limit):
+    """Solo cambian las horas que pediste; si no cabe, cede lo menos importante."""
+    touched = {o.activity for o in patch.ops if o.op == PatchOpType.set_band}
+    alloc = {s.id: s.target_min_week if s.name in touched or s.id not in prev
+             else min(prev[s.id], s.max_min_week) for s in specs}
+    for s in sorted(specs, key=lambda s: s.priority):
+        excess = sum(alloc.values()) - limit
+        if excess <= 0:
+            break
+        alloc[s.id] -= min(excess, max(0, alloc[s.id] - s.min_min_week))
+    return alloc
+
+
 def simulate_patch(db: Session, user_id: int, patch_id: int) -> dict[str, Any]:
     msg = _owned_patch(db, user_id, patch_id)
     if msg.patch_status == "applied":
         raise PatchConflictError("El patch ya fue aplicado")
     patch = _parse_stored_patch(msg)
     base = _base_sprint_for_simulate(db, user_id, msg)
+    shift = next((o for o in patch.ops if o.op == PatchOpType.shift_schedule), None)
+    if shift is not None and base is not None and base.blocks_json:
+        moved = shift_blocks(base.blocks_json, shift.value["minutes"])
+        msg.patch_status = "simulated"
+        db.commit()
+        return {"diff_preview": [], "feasible": True, "plan_b_summary": {
+            "changes": describe_changes(base.blocks_json, moved, base.start_date)}}
     timezone = base.timezone if base is not None else DEFAULT_TZ
     raw_start = base.start_date if base is not None else _today_in_tz(timezone)
 
@@ -433,7 +455,10 @@ def simulate_patch(db: Session, user_id: int, patch_id: int) -> dict[str, Any]:
             "feasible": False,
         }
 
-    x_vec, status = maximize_utility(active_specs, capacity.U, solver="milp")
+    kept = _keep_allocations(active_specs, alloc_a, patch, capacity.U)
+    x_vec, status = [kept[s.id] for s in active_specs], "ok"
+    if sum(x_vec) > capacity.U:
+        x_vec, status = None, "no cabe"
     if x_vec is None:
         msg.patch_status = "simulated"
         db.commit()
@@ -467,9 +492,16 @@ def simulate_patch(db: Session, user_id: int, patch_id: int) -> dict[str, Any]:
             timezone=timezone,
             blocked_intervals=blocked,
             fixed_events=fixed_ev_blocks,
+            preferred_tod=preferred_tod(base.blocks_json if base else None),
+            energy_profile=compute_energy_profile(db, user_id)["scores"],
         )
         energy_relaxed = bool(result["energy_relaxed"])
         preview_blocks = result["blocks"]
+        same = base is not None and base.start_date == start_date
+        old = base.blocks_json if same else []
+        today = max(0, (_today_in_tz(timezone) - start_date).days)
+        preview_blocks = carry_over(old, preview_blocks, today if same else 0)
+        summary["changes"] = describe_changes(old, preview_blocks, start_date, today)
     except BlocksInfeasible as exc:
         feasible = False
         error = exc.message
@@ -652,12 +684,10 @@ def apply_patch(db: Session, user_id: int, patch_id: int, confirm: bool) -> int:
         if not specs:
             raise PatchApplyError("No quedan actividades activas")
         capacity = load_user_capacity(db, user_id)
-        x_vec, status = maximize_utility(specs, capacity.U, solver="milp")
-        if x_vec is None:
-            raise PatchApplyError(
-                f"No se pudo optimizar con capacidad {capacity.U} (estado {status})"
-            )
-        alloc = {spec.id: int(x_vec[i]) for i, spec in enumerate(specs)}
+        alloc = _keep_allocations(specs, _allocations_from_sprint(source), patch, capacity.U)
+        if sum(alloc.values()) > capacity.U:
+            raise PatchApplyError("No cabe: baja horas de alguna actividad")
+        x_vec = [alloc[s.id] for s in specs]
         try:
             result = generate_blocks(
                 specs,
@@ -667,10 +697,19 @@ def apply_patch(db: Session, user_id: int, patch_id: int, confirm: bool) -> int:
                 timezone=timezone,
                 blocked_intervals=blocked,
                 fixed_events=fixed_ev_blocks,
+                preferred_tod=preferred_tod(source.blocks_json if source else None),
+                energy_profile=compute_energy_profile(db, user_id)["scores"],
             )
         except BlocksInfeasible as exc:
             raise PatchApplyError(exc.message) from exc
 
+        if source is not None and source.start_date == start_date:
+            today = max(0, (_today_in_tz(timezone) - start_date).days)
+            result["blocks"] = carry_over(source.blocks_json, result["blocks"], today)
+            done = {(d.get("activity_id"), d.get("week")): d.get("done_min", 0)
+                    for d in source.deliverables_json or []}
+            for d in result["deliverables"]:
+                d["done_min"] = done.get((d["activity_id"], d["week"]), 0)
         groups = partition_axes(specs)
         axis_scores = score_axes(specs, groups, x_vec)
         choice = {
