@@ -5,6 +5,8 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.ai.router import resolve_active_provider, run_chat
+from app.ai.schema import ConstraintPatch
+from app.services.shift_service import describe_shift, names_activity, parse_shift
 from app.api.deps import get_current_user
 from app.db import get_db
 from app.models.chat import ChatMessage
@@ -80,18 +82,33 @@ def chat(
 
     activities = activity_dicts_for_user(db, user.id)
     tz_name = sprint.timezone if sprint is not None and sprint.timezone else DEFAULT_TZ
-    reply, patch, provider = run_chat(
-        message,
-        activities,
-        sprint.start_date if sprint is not None else None,
-        timezone_name=tz_name,
-        habit_context=format_habit_context(db, user.id),
-        sprint_blocks=sprint.blocks_json if sprint is not None else None,
-        overhead_context=(
-            lambda ov: {"buffer_pct": ov.buffer_pct, "fixed_overhead_min_week": ov.fixed_overhead_min_week}
-            if ov else {"buffer_pct": 10, "fixed_overhead_min_week": 0}
-        )(db.get(OverheadBuffer, user.id)),
-    )
+    delta = parse_shift(message)
+    blocks = sprint.blocks_json if sprint is not None else None
+    if delta is not None:
+        patch, provider = None, "offline"
+        if not blocks:
+            reply = "Primero crea tu horario en Planificar y luego lo muevo."
+        elif names_activity(message, [a["name"] for a in activities]):
+            reply = "Por ahora aquí muevo todo junto. Para mover una sola, ve a Calendario y tócala."
+        else:
+            reply = describe_shift(blocks, delta)
+            patch = ConstraintPatch(
+                intent="Mover todo el horario",
+                ops=[{"op": "shift_schedule", "value": {"minutes": delta}, "reason": "Lo pediste tú"}],
+            )
+    else:
+        reply, patch, provider = run_chat(
+            message,
+            activities,
+            sprint.start_date if sprint is not None else None,
+            timezone_name=tz_name,
+            habit_context=format_habit_context(db, user.id),
+            sprint_blocks=sprint.blocks_json if sprint is not None else None,
+            overhead_context=(
+                lambda ov: {"buffer_pct": ov.buffer_pct, "fixed_overhead_min_week": ov.fixed_overhead_min_week}
+                if ov else {"buffer_pct": 10, "fixed_overhead_min_week": 0}
+            )(db.get(OverheadBuffer, user.id)),
+        )
 
     if patch is not None:
         filtered, notes = filter_patch_for_activities(patch, activities)

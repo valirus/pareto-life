@@ -29,6 +29,7 @@ from app.schemas.sprint import CrisisIn, UrgentEventIn
 from app.services.diff_service import build_diff
 from app.services.reoptimize_service import CrisisError, parse_crisis
 from app.services.seed_service import PILLAR_COLORS
+from app.services.shift_service import shift_blocks
 
 DEFAULT_TZ = "America/Lima"
 
@@ -149,7 +150,7 @@ def filter_patch_for_activities(
             known_names.add(value["name"].casefold())
             kept.append(op)
             continue
-        if op.op in {PatchOpType.set_buffer, PatchOpType.add_urgent_event}:
+        if op.op in {PatchOpType.set_buffer, PatchOpType.add_urgent_event, PatchOpType.shift_schedule}:
             kept.append(op)
             continue
 
@@ -614,6 +615,27 @@ def apply_patch(db: Session, user_id: int, patch_id: int, confirm: bool) -> int:
     patch = _parse_stored_patch(msg)
     source = _base_sprint_for_simulate(db, user_id, msg)
 
+    shift = next((o for o in patch.ops if o.op == PatchOpType.shift_schedule), None)
+    if shift is not None:
+        if source is None or not source.blocks_json:
+            db.rollback()
+            raise PatchApplyError("Primero crea tu horario en Planificar")
+        moved = Sprint(
+            user_id=user_id,
+            start_date=source.start_date,
+            timezone=source.timezone,
+            status="active",
+            pareto_choice_json=source.pareto_choice_json,
+            blocks_json=shift_blocks(source.blocks_json, shift.value["minutes"]),
+            deliverables_json=source.deliverables_json,
+            parent_sprint_id=source.id,
+            label="IA",
+        )
+        db.add(moved)
+        msg.patch_status = "applied"
+        db.commit()
+        return moved.id
+
     timezone = source.timezone if source is not None else DEFAULT_TZ
     raw_start = source.start_date if source is not None else _today_in_tz(timezone)
     new_events = _urgent_events_from_patch(patch)
@@ -658,6 +680,7 @@ def apply_patch(db: Session, user_id: int, patch_id: int, confirm: bool) -> int:
             "feasible": True,
             "energy_relaxed": bool(result["energy_relaxed"]),
             "urgent_events": all_events,
+            "trimmed_pct": result["trimmed_pct"],
             "source_patch_id": patch_id,
         }
         new_sprint = Sprint(

@@ -84,6 +84,7 @@ def generate_for_choice(
     choice["energy_relaxed"] = bool(result["energy_relaxed"])
     choice["energy_alignment_pct"] = int(result.get("energy_alignment_pct", 100))
     choice["peak_stage"] = result.get("peak_stage", "morning")
+    choice["trimmed_pct"] = result["trimmed_pct"]
     return choice, result["blocks"], result["deliverables"]
 
 

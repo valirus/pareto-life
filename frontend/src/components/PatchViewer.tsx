@@ -4,7 +4,8 @@ const OP_LABELS: Record<string, string> = {
   set_band: "Ajustar horas",
   set_priority: "Cambiar prioridad",
   set_energy: "Cambiar momento",
-  set_buffer: "Ajustar margen libre",
+  set_buffer: "Ajustar tu tiempo",
+  shift_schedule: "Mover horario",
   add_urgent_event: "Evento urgente",
   disable_activity: "Pausar actividad",
   add_activity: "Nueva actividad",
@@ -62,8 +63,17 @@ function describeOp(op: PatchOp): { subject: string; detail: string } {
         subject: op.activity || "Actividad",
         detail: ENERGY_LABELS[String(v.energy ?? "")] || String(v.energy ?? "—"),
       };
-    case "set_buffer":
-      return { subject: "Margen libre", detail: `${String(v.buffer_pct ?? "—")}% de la semana` };
+    case "set_buffer": {
+      const parts: string[] = [];
+      if (typeof v.buffer_pct === "number") parts.push(`Reserva libre: ${v.buffer_pct}% de la semana`);
+      if (typeof v.fixed_overhead_min_week === "number")
+        parts.push(`Ir y alistarte: ${Math.round(v.fixed_overhead_min_week / 7)} min al día`);
+      return { subject: "Tu tiempo", detail: parts.join(". ") };
+    }
+    case "shift_schedule": {
+      const m = Number(v.minutes);
+      return { subject: "Todo tu horario", detail: `${Math.abs(m)} minutos ${m > 0 ? "más tarde" : "más temprano"}` };
+    }
     case "disable_activity":
       return { subject: op.activity || "Actividad", detail: "Se pausa en este plan" };
     case "add_activity":

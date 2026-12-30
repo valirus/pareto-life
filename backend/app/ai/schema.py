@@ -15,6 +15,7 @@ class PatchOpType(str, Enum):
     add_urgent_event = "add_urgent_event"
     disable_activity = "disable_activity"
     add_activity = "add_activity"
+    shift_schedule = "shift_schedule"
 
 
 def _parse_iso(value: str) -> datetime:
@@ -71,6 +72,9 @@ class PatchOp(BaseModel):
         if not isinstance(value, dict):
             raise ValueError("value debe ser un objeto")
         op = self.op
+        if op == PatchOpType.shift_schedule:
+            _int_in_range(value.get("minutes"), -360, 360, "minutes")
+            return self
         if op in {
             PatchOpType.set_band,
             PatchOpType.set_priority,

@@ -124,7 +124,7 @@ def create_activity(
             ov = db.get(OverheadBuffer, user.id)
             if ov is None:
                 db.add(OverheadBuffer(user_id=user.id, buffer_pct=10, fixed_overhead_min_week=est_ov))
-            else:
+            elif ov.fixed_overhead_min_week == 0:
                 ov.fixed_overhead_min_week = est_ov
         db.commit()
     except IntegrityError:

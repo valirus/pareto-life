@@ -4,7 +4,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { apiDownload, apiRequest, errorMessage } from "../api/client";
 import type { Deliverable, Sprint, SprintBlock } from "../api/types";
 import CrisisPanel from "../components/CrisisPanel";
-import InfoBubble from "../components/InfoBubble";
+import BlockEditor from "../components/BlockEditor";
 import { dayOffsetFromToday } from "../lib/format";
 
 const WEEKDAYS = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
@@ -190,6 +190,7 @@ function HorizontalWeekCalendar({
 }
 
 function DayAgendaView({
+  onEdit,
   startDate,
   blocksByDay,
   dayOffset,
@@ -205,6 +206,7 @@ function DayAgendaView({
   onSelectDay: (d: number) => void;
   onToggleDone: (index: number) => void;
   togglingIndex: number | null;
+  onEdit: (index: number, block: SprintBlock) => void;
 }) {
   const days = Array.from({ length: 7 }, (_, i) => dayOffset + i);
   const items = blocksByDay[selectedDay] ?? [];
@@ -254,6 +256,9 @@ function DayAgendaView({
                 </button>
                 <div className="agenda-item__body">
                   <strong>{block.name}</strong>
+                  <button type="button" className="link-button" onClick={() => onEdit(index, block)}>
+                    Cambiar
+                  </button>
                   <span className="muted">
                     {formatMinutes(block.start_min)}–{formatMinutes(block.end_min)} · {durH} h
                   </span>
@@ -366,7 +371,7 @@ export default function SprintScreen() {
   const [selectedBlock, setSelectedBlock] = useState<IndexedBlock | null>(null);
   const [togglingIndex, setTogglingIndex] = useState<number | null>(null);
   const [showCrisis, setShowCrisis] = useState(false);
-  const [confirmAction, setConfirmAction] = useState<"deleteOne" | "resetAll" | null>(null);
+  const [confirmAction, setConfirmAction] = useState<"deleteOne" | null>(null);
   const [busyDelete, setBusyDelete] = useState(false);
 
   const [actionError, setActionError] = useState<string | null>(null);
@@ -478,21 +483,6 @@ export default function SprintScreen() {
     }
   };
 
-  const handleResetCalendar = async () => {
-    setBusyDelete(true);
-    try {
-      await apiRequest("/api/sprints", { method: "DELETE" });
-      setSprints([]);
-      setSelectedBlock(null);
-      setConfirmAction(null);
-      setParams({}, { replace: true });
-    } catch (err) {
-      setError(errorMessage(err));
-    } finally {
-      setBusyDelete(false);
-    }
-  };
-
   const exportIcs = async () => {
     if (!active) return;
     setExporting(true);
@@ -593,7 +583,7 @@ export default function SprintScreen() {
                   className={viewMode === "day" ? "is-active" : ""}
                   onClick={() => setViewMode("day")}
                 >
-                  Día (táctil)
+                  Día
                 </button>
               </div>
             </div>
@@ -601,10 +591,6 @@ export default function SprintScreen() {
             <div className="gcal-toolbar__right">
               <div className="plan-history-box">
                 <span className="muted" style={{ fontSize: "0.82rem" }}>Horario:</span>
-                <InfoBubble
-                  label="Historial de horarios"
-                  text="Cada vez que eliges un plan en «Planificar» o aplicas un ajuste del «Asistente», se guarda una versión aquí con su fecha y hora. Puedes cambiar entre versiones o borrar las que ya no necesites."
-                />
                 <select
                   aria-label="Historial de horarios guardados"
                   value={active.id}
@@ -639,14 +625,6 @@ export default function SprintScreen() {
               </button>
               <button
                 type="button"
-                className="btn btn--ghost btn--sm"
-                onClick={() => setConfirmAction("resetAll")}
-                title="Borrar todos los horarios y dejar el calendario en blanco"
-              >
-                Resetear todo
-              </button>
-              <button
-                type="button"
                 className="btn btn--primary btn--sm"
                 disabled={exporting}
                 onClick={() => void exportIcs()}
@@ -665,9 +643,7 @@ export default function SprintScreen() {
           {confirmAction && (
             <div className="confirm-bar" role="alertdialog">
               <span>
-                {confirmAction === "deleteOne"
-                  ? `¿Eliminar el horario #${active.id} (${formatCreatedAt(active.created_at)})?`
-                  : `¿Resetear todo el calendario y eliminar los ${sprints.length} horarios guardados?`}
+                {`¿Eliminar este horario (${formatCreatedAt(active.created_at)})?`}
               </span>
               <div className="confirm-bar__btns">
                 <button
@@ -675,7 +651,7 @@ export default function SprintScreen() {
                   className="btn btn--danger btn--sm"
                   disabled={busyDelete}
                   onClick={() =>
-                    void (confirmAction === "deleteOne" ? handleDeleteCurrent() : handleResetCalendar())
+                    void handleDeleteCurrent()
                   }
                 >
                   {busyDelete ? "Eliminando…" : "Sí, eliminar"}
@@ -692,7 +668,7 @@ export default function SprintScreen() {
             </div>
           )}
 
-          {selectedBlock && viewMode === "week" && (
+          {selectedBlock && (
             <div className="gcal-detail-bar" role="status">
               <div>
                 <strong>{selectedBlock.block.name}</strong> ·{" "}
@@ -702,6 +678,20 @@ export default function SprintScreen() {
                 {formatMinutes(selectedBlock.block.start_min)}–{formatMinutes(selectedBlock.block.end_min)} (
                 {Math.round(((selectedBlock.block.end_min - selectedBlock.block.start_min) / 60) * 10) / 10} h)
               </div>
+              <BlockEditor
+                key={`${active.id}-${selectedBlock.index}-${selectedBlock.block.start_min}`}
+                sprintId={active.id}
+                index={selectedBlock.index}
+                block={selectedBlock.block}
+                dayLabels={Array.from({ length: 14 }, (_, i) => {
+                  const d = getDayInfo(active.start_date, i);
+                  return `${d.weekday} ${d.dayNum} ${d.month}`;
+                })}
+                onSaved={(updated) => {
+                  setSprints((prev) => prev.map((s) => (s.id === updated.id ? updated : s)));
+                  setSelectedBlock(null);
+                }}
+              />
               <div className="gcal-detail-bar__actions">
                 <button
                   type="button"
@@ -726,6 +716,14 @@ export default function SprintScreen() {
             </div>
           )}
 
+          {Number(active.pareto_choice_json?.trimmed_pct ?? 0) > 0 && (
+            <div className="notice notice--warn">
+              No entraba todo, así que reduje tus actividades un {Number(active.pareto_choice_json?.trimmed_pct)}%.
+              Dormir y comer siguen igual.
+            </div>
+          )}
+          <p className="muted">Toca una actividad para moverla o cambiar cuánto dura.</p>
+
           {viewMode === "week" ? (
             <HorizontalWeekCalendar
               startDate={active.start_date}
@@ -741,6 +739,7 @@ export default function SprintScreen() {
               selectedDay={selectedDay}
               onSelectDay={setSelectedDay}
               onToggleDone={(idx) => void toggleBlockDone(idx)}
+              onEdit={(index, block) => setSelectedBlock({ index, block })}
               togglingIndex={togglingIndex}
             />
           )}

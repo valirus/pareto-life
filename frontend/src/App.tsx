@@ -18,7 +18,7 @@ function AppRoutes() {
         <div className="skeleton" style={{ height: 40, width: 220, marginBottom: 24 }} />
         <div className="skeleton" style={{ height: 160 }} />
         <p className="muted" style={{ marginTop: 16 }}>
-          Verificando sesión…
+          Despertando la app. La primera vez puede tardar un minuto.
         </p>
       </main>
     );

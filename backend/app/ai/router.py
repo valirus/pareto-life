@@ -48,6 +48,8 @@ def build_system_prompt() -> str:
         "Tu misión: ayudar al usuario de forma simple y clara a (1) agendar eventos a la hora exacta que pida, "
         "(2) ajustar su colchón de traslados/preparación/holgura, o (3) decidir QUÉ SACRIFICAR según el peso (priority 1..5) y las horas semanales/diarias de cada actividad.\n"
         "Reglas obligatorias:\n"
+        "- Escribe para alguien sin conocimientos técnicos, en frases cortas.\n"
+        "- Nunca uses set_buffer para mover horas del horario. Para mover todo usa op='shift_schedule' con {'minutes': N} (positivo = más tarde).\n"
         "- Responde SOLO con un objeto JSON ConstraintPatch válido (sin markdown alrededor).\n"
         "- Para eventos con fecha/hora usa op='add_urgent_event' con {title, start, end} en ISO-8601 "
         "CON OFFSET DE PERÚ '-05:00' (ej: '2026-12-30T18:00:00-05:00'). Respeta estrictamente hoy/mañana/día de la semana "

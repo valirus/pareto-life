@@ -1,4 +1,5 @@
 from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel, Field
 from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 from sqlalchemy.orm.attributes import flag_modified
@@ -18,6 +19,7 @@ from app.schemas.sprint import (
     SprintOut,
 )
 from app.services.reoptimize_service import CrisisError, reoptimize_sprint
+from app.services.shift_service import move_block
 from app.services.sprint_service import ChoiceError, choose_sprint, generate_for_choice
 
 router = APIRouter(prefix="/api/sprints", tags=["sprints"])
@@ -213,3 +215,49 @@ def reoptimize(
         db.rollback()
         raise HTTPException(status_code=422, detail=str(exc))
     return ReoptimizeOut.model_validate(out)
+
+
+class BlockMove(BaseModel):
+    day: int = Field(ge=0, le=13)
+    start_min: int = Field(ge=0, le=1439)
+    duration_min: int = Field(ge=15, le=720)
+
+
+def _block_sprint(db: Session, user_id: int, sprint_id: int, index: int) -> Sprint:
+    sprint = _owned_sprint(db, user_id, sprint_id)
+    if not 0 <= index < len(sprint.blocks_json or []):
+        raise HTTPException(status_code=404, detail="Bloque no encontrado")
+    return sprint
+
+
+@router.put("/{sprint_id}/blocks/{index}", response_model=SprintOut)
+def edit_block(
+    sprint_id: int,
+    index: int,
+    payload: BlockMove,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Sprint:
+    sprint = _block_sprint(db, user.id, sprint_id, index)
+    start = payload.day * 1440 + payload.start_min
+    try:
+        sprint.blocks_json, _ = move_block(sprint.blocks_json, index, start, start + payload.duration_min)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    db.commit()
+    db.refresh(sprint)
+    return sprint
+
+
+@router.delete("/{sprint_id}/blocks/{index}", response_model=SprintOut)
+def remove_block(
+    sprint_id: int,
+    index: int,
+    user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Sprint:
+    sprint = _block_sprint(db, user.id, sprint_id, index)
+    sprint.blocks_json = [b for i, b in enumerate(sprint.blocks_json) if i != index]
+    db.commit()
+    db.refresh(sprint)
+    return sprint

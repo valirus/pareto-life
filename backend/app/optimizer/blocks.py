@@ -301,7 +301,7 @@ def _plan_days(
                 solver, status, plans = fallback
     if status not in (cp_model.OPTIMAL, cp_model.FEASIBLE):
         raise BlocksInfeasible(
-            f"no se pudo repartir los bloques en los 14 días (estado {solver.status_name(status)})"
+            f"No alcanza el tiempo para acomodar todo. Quita horas a alguna actividad (estado {solver.status_name(status)})"
         )
     for b in plans:
         b.dur = int(b.dur) if isinstance(b.dur, int) else int(solver.value(b.dur))
@@ -453,7 +453,26 @@ def _schedule_times(
     return solver, status, scheduled
 
 
-def generate_blocks(
+def generate_blocks(specs, allocations, capacity, start_date, **kwargs) -> dict:
+    error = None
+    for factor in (1.0, 0.9, 0.8, 0.65, 0.5):
+        trial = {
+            s.id: allocations.get(s.id, 0)
+            if factor == 1.0 or _is_dormir(s) or _is_comer(s)
+            else int(allocations.get(s.id, 0) * factor) // 15 * 15
+            for s in specs
+        }
+        try:
+            result = _generate_exact(specs, trial, capacity, start_date, **kwargs)
+        except BlocksInfeasible as exc:
+            error = error or exc
+            continue
+        result["trimmed_pct"] = round((1 - factor) * 100)
+        return result
+    raise error
+
+
+def _generate_exact(
     specs: list[ActivitySpec],
     allocations: dict[int, int],
     capacity: Capacity,
@@ -539,7 +558,7 @@ def generate_blocks(
         except BlocksInfeasible as exc:
             last_exc = exc
     if plans is None:
-        raise last_exc or BlocksInfeasible("no se pudo repartir los bloques en los 14 días")
+        raise last_exc or BlocksInfeasible("No alcanza el tiempo para acomodar todo. Quita horas a alguna actividad")
 
     solver, status, scheduled, energy_relaxed = _try_schedule(plans)
     if not scheduled and status in (cp_model.INFEASIBLE, cp_model.MODEL_INVALID):

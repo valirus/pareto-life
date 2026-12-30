@@ -3,8 +3,6 @@ import { Link, useNavigate } from "react-router-dom";
 
 import { apiRequest, errorMessage } from "../api/client";
 import type { Activity, ParetoOut, ParetoSolution, Sprint } from "../api/types";
-import InfoBubble from "../components/InfoBubble";
-import PlanRadarChart, { type RadarDatum } from "../components/PlanRadarChart";
 
 interface CuratedPlan {
   key: string;
@@ -266,96 +264,6 @@ function curatePlans(solutions: ParetoSolution[], activities: Activity[]): Curat
   }));
 }
 
-function buildRadarData(
-  selected: CuratedPlan,
-  reference: CuratedPlan,
-  activities: Activity[],
-): { data: RadarDatum[]; refLabel: string; highlightText: string } {
-  const active = activities.filter((a) => a.active);
-  const comparingToTarget = selected.key === reference.key;
-  const refLabel = comparingToTarget ? "Tu meta (100%)" : reference.title;
-
-  // Agrupar por categoría (pillar) si hay >= 3 categorías
-  const byPillar = new Map<string, Activity[]>();
-  for (const a of active) {
-    const label = a.pillar_name?.trim() || "General";
-    const list = byPillar.get(label) ?? [];
-    list.push(a);
-    byPillar.set(label, list);
-  }
-
-  let rawGroups: Array<{ area: string; acts: Activity[] }> = [];
-  if (byPillar.size >= 3) {
-    rawGroups = [...byPillar.entries()]
-      .map(([area, acts]) => ({ area, acts }))
-      .sort(
-        (a, b) =>
-          b.acts.reduce((s, x) => s + x.target_min_week, 0) -
-          a.acts.reduce((s, x) => s + x.target_min_week, 0),
-      )
-      .slice(0, 7);
-  } else if (active.length >= 3) {
-    rawGroups = [...active]
-      .sort((a, b) => b.target_min_week - a.target_min_week)
-      .slice(0, 6)
-      .map((a) => ({ area: a.name, acts: [a] }));
-  }
-
-  let data: RadarDatum[] = [];
-  if (rawGroups.length >= 3) {
-    data = rawGroups.map(({ area, acts }) => {
-      const targetMin = acts.reduce((s, a) => s + a.target_min_week, 0);
-      const selectedMin = acts.reduce(
-        (s, a) => s + (selected.solution.allocations[String(a.id)] ?? 0),
-        0,
-      );
-      const refMin = comparingToTarget
-        ? targetMin
-        : acts.reduce((s, a) => s + (reference.solution.allocations[String(a.id)] ?? 0), 0);
-      const base = Math.max(30, targetMin);
-      return {
-        area: area.length > 14 ? `${area.slice(0, 13)}…` : area,
-        selectedPct: Math.round((selectedMin / base) * 100),
-        refPct: comparingToTarget ? 100 : Math.round((refMin / base) * 100),
-        selectedMin,
-        refMin,
-        targetMin,
-      };
-    });
-  } else {
-    // Fallback para 1 o 2 actividades: usar los 3 macro-ejes
-    const labels = ["Enfoque", "Salud", "Tiempo libre"];
-    const maxS = Math.max(1, ...selected.solution.axis_scores, ...reference.solution.axis_scores);
-    data = labels.map((area, idx) => {
-      const sel = Math.round(((selected.solution.axis_scores[idx] ?? 0) / maxS) * 100);
-      const ref = Math.round(((reference.solution.axis_scores[idx] ?? 0) / maxS) * 100);
-      return {
-        area,
-        selectedPct: sel,
-        refPct: comparingToTarget ? 100 : ref,
-        selectedMin: 0,
-        refMin: 0,
-        targetMin: 0,
-      };
-    });
-  }
-
-  // Texto corto explicando qué destaca en este plan
-  const sortedByGain = [...data].sort(
-    (a, b) => b.selectedPct - b.refPct - (a.selectedPct - a.refPct),
-  );
-  const topBoosted = sortedByGain.filter((d) => d.selectedPct - d.refPct >= 5).slice(0, 2);
-  const topCovered = [...data].sort((a, b) => b.selectedPct - a.selectedPct).slice(0, 2);
-
-  let highlightText = selected.description;
-  if (!comparingToTarget && topBoosted.length > 0) {
-    highlightText = `Potencia ${topBoosted.map((d) => d.area).join(" y ")} frente al plan equilibrado.`;
-  } else if (topCovered.length > 0) {
-    highlightText = `Mayor cobertura en ${topCovered.map((d) => `${d.area} (${d.selectedPct}%)`).join(" y ")}.`;
-  }
-
-  return { data, refLabel, highlightText };
-}
 
 export default function ParetoScreen() {
   const navigate = useNavigate();
@@ -364,7 +272,7 @@ export default function ParetoScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedKey, setSelectedKey] = useState<string>("balanced");
-  const [solver, setSolver] = useState<"milp" | "cpsat">("milp");
+  const solver = "milp" as const;
   const [startDate, setStartDate] = useState(todayIso);
   const [creating, setCreating] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -403,11 +311,6 @@ export default function ParetoScreen() {
   const referencePlan = curatedPlans[0] ?? null;
   const selectedPlan =
     curatedPlans.find((p) => p.key === selectedKey) ?? curatedPlans[0] ?? null;
-
-  const radar = useMemo(() => {
-    if (!selectedPlan || !referencePlan) return null;
-    return buildRadarData(selectedPlan, referencePlan, activities);
-  }, [selectedPlan, referencePlan, activities]);
 
   const allocRows = useMemo(() => {
     if (!selectedPlan || !referencePlan) return [];
@@ -461,34 +364,6 @@ export default function ParetoScreen() {
             diferenciadas, revisa qué área desarrolla más cada una y genera tu calendario.
           </p>
         </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-          <label className="inline-label" style={{ fontSize: "var(--text-xs)" }}>
-            Algoritmo
-            <InfoBubble label="Algoritmo de optimización" text="MILP (programación lineal entera) y CP-SAT (restricciones exactas) reparten tus horas semanales usando tus prioridades (1–5). Luego CP-SAT arma los bloques cruzando tus picos de energía aprendidos."/>
-            <select
-              aria-label="Algoritmo de optimización"
-              value={solver}
-              disabled={loading}
-              onChange={(e) => {
-                const next = e.target.value as "milp" | "cpsat";
-                setSolver(next);
-                void load(next);
-              }}
-              style={{ width: "auto", padding: "6px 10px" }}
-            >
-              <option value="milp">MILP (rápido)</option>
-              <option value="cpsat">CP-SAT (exacto)</option>
-            </select>
-          </label>
-          <button
-            type="button"
-            className="btn btn--ghost"
-            disabled={loading}
-            onClick={() => void load(solver)}
-          >
-            {loading ? "Calculando…" : "Recalcular"}
-          </button>
-        </div>
       </div>
 
       {loading && (
@@ -517,7 +392,7 @@ export default function ParetoScreen() {
         </div>
       )}
 
-      {!loading && !error && selectedPlan && radar && (
+      {!loading && !error && selectedPlan && (
         <div className="simple-plan-layout">
           <div className="plan-main">
             <div className="plan-choices" role="radiogroup" aria-label="Opciones de plan">
@@ -544,12 +419,6 @@ export default function ParetoScreen() {
               })}
             </div>
 
-            <PlanRadarChart
-              data={radar.data}
-              selectedLabel={selectedPlan.title}
-              refLabel={radar.refLabel}
-              highlightText={radar.highlightText}
-            />
           </div>
 
           <aside className="selected-panel">

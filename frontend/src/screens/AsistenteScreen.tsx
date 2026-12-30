@@ -26,10 +26,10 @@ interface ChatItem {
 }
 
 const SUGGESTIONS = [
-  "Necesito más descanso esta semana",
-  "Reduce Ocio a la mitad",
-  "Tengo un trámite mañana de 10 a 12",
-  "Tengo reunión el miércoles de 15:00 a 17:00",
+  "Empieza todo 1 hora más tarde",
+  "Tengo un examen mañana de 10 a 12",
+  "Quiero descansar más",
+  "Quiero menos Ocio",
 ];
 
 function sprintOptionLabel(s: Sprint): string {
@@ -129,20 +129,6 @@ export default function AsistenteScreen() {
       ]);
     } finally {
       setSending(false);
-    }
-  };
-
-  const simulate = async (item: ChatItem) => {
-    if (!item.patchId || item.busy) return;
-    updateMessage(item.id, (m) => ({ ...m, busy: "simulate", error: null }));
-    try {
-      const out = await apiRequest<SimulateResponse>(
-        `/api/ai/patches/${item.patchId}/simulate`,
-        { method: "POST", body: { confirm: false } },
-      );
-      updateMessage(item.id, (m) => ({ ...m, simulation: out, busy: null }));
-    } catch (err) {
-      updateMessage(item.id, (m) => ({ ...m, error: errorMessage(err), busy: null }));
     }
   };
 
@@ -249,14 +235,6 @@ export default function AsistenteScreen() {
               <div className="patch-actions">
                 <button
                   type="button"
-                  className="btn"
-                  disabled={item.busy !== null && item.busy !== undefined}
-                  onClick={() => void simulate(item)}
-                >
-                  {item.busy === "simulate" ? "Calculando vista previa…" : "Ver vista previa"}
-                </button>
-                <button
-                  type="button"
                   className="btn btn--primary"
                   disabled={
                     (item.busy !== null && item.busy !== undefined) ||
@@ -312,7 +290,7 @@ export default function AsistenteScreen() {
         <div>
           <h1>Asistente</h1>
           <p className="lede">
-            Cuéntame qué cambió en tu semana. Te mostraré la propuesta y solo se aplica si la confirmas.
+            Dime qué quieres cambiar. Nada cambia hasta que toques Confirmar.
           </p>
         </div>
         {sprints.length > 1 && (
@@ -344,7 +322,7 @@ export default function AsistenteScreen() {
           <div className="chat-empty">
             <h3>¿Qué quieres ajustar hoy?</h3>
             <p className="muted" style={{ marginTop: 6, marginBottom: 14 }}>
-              Puedes agregar eventos urgentes, cambiar horas o subir la prioridad de una actividad.
+              Toca un ejemplo o escríbelo con tus palabras.
             </p>
             <div className="composer__prompts">
               {SUGGESTIONS.map((prompt) => (

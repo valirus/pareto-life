@@ -170,7 +170,8 @@ export type PatchOpName =
   | "set_buffer"
   | "add_urgent_event"
   | "disable_activity"
-  | "add_activity";
+  | "add_activity"
+  | "shift_schedule";
 
 export interface PatchOp {
   op: PatchOpName;

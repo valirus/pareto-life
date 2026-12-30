@@ -1,3 +1,5 @@
+import time
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
@@ -8,6 +10,9 @@ from app.db import get_db
 from app.models.user import User
 from app.schemas.auth import LoginIn, RegisterIn, TokenOut, UserOut
 from app.security import create_access_token, hash_password, verify_password
+
+# Freno simple contra adivinar contraseñas (por proceso).
+_failed: dict[str, list[float]] = {}
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
@@ -34,8 +39,12 @@ def register(payload: RegisterIn, db: Session = Depends(get_db)) -> User:
 @router.post("/login", response_model=TokenOut)
 def login(payload: LoginIn, db: Session = Depends(get_db)) -> TokenOut:
     email = payload.email.strip().lower()
+    recent = [t for t in _failed.get(email, []) if time.monotonic() - t < 300]
+    if len(recent) >= 8:
+        raise HTTPException(status_code=429, detail="Demasiados intentos. Espera 5 minutos.")
     user = db.scalar(select(User).where(User.email == email))
     if user is None or not verify_password(payload.password, user.password_hash):
+        _failed[email] = recent + [time.monotonic()]
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid credentials")
     token, expires_in = create_access_token(user.id)
     return TokenOut(access_token=token, expires_in=expires_in)
