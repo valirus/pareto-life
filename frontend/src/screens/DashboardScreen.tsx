@@ -11,7 +11,7 @@ import {
 } from "../api/habits";
 import type { Activity, Overhead, Sprint } from "../api/types";
 import InfoBubble from "../components/InfoBubble";
-import { formatHours } from "../lib/format";
+import { dayOffsetFromToday, formatHours } from "../lib/format";
 
 const WEEKDAYS_ES = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
 
@@ -93,6 +93,7 @@ export default function DashboardScreen() {
   const [logNote, setLogNote] = useState<string>("");
   const [savingLog, setSavingLog] = useState(false);
   const [logNotice, setLogNotice] = useState<string | null>(null);
+  const [logFailed, setLogFailed] = useState(false);
 
   const selectPreset = (preset: "high" | "normal" | "low") => {
     setLogPreset(preset);
@@ -118,6 +119,7 @@ export default function DashboardScreen() {
       const fresh = await apiRequest<HabitInsights>("/api/habits/insights").catch(() => null);
       if (fresh) setInsights(fresh);
     } catch (err) {
+      setLogFailed(true);
       setLogNotice(errorMessage(err));
     }
   };
@@ -153,6 +155,7 @@ export default function DashboardScreen() {
     e.preventDefault();
     setSavingLog(true);
     setLogNotice(null);
+    setLogFailed(false);
     try {
       const created = await apiRequest<HabitLog>("/api/habits/logs", {
         method: "POST",
@@ -171,6 +174,7 @@ export default function DashboardScreen() {
       setInsights(fresh);
       setLogNotice("Entrada guardada. Tu curva de energía y consejos ya se actualizaron.");
     } catch (err) {
+      setLogFailed(true);
       setLogNotice(errorMessage(err));
     } finally {
       setSavingLog(false);
@@ -212,13 +216,15 @@ export default function DashboardScreen() {
     today.setHours(0, 0, 0, 0);
     const byDay: Record<number, number> = {};
     for (const block of activeSprint.blocks_json ?? []) {
-      if (block.day >= 0 && block.day < 7) {
+      if (block.day >= 0 && block.day < 14) {
         byDay[block.day] = (byDay[block.day] ?? 0) + (block.end_min - block.start_min);
       }
     }
     const startDate = activeSprint.start_date ?? todayIso();
     const dayCap = Math.max(60, capacityMin / 7);
-    return Array.from({ length: 7 }, (_, offset) => {
+    const weekStart = dayOffsetFromToday(startDate) >= 7 ? 7 : 0;
+    return Array.from({ length: 7 }, (_, i) => {
+      const offset = weekStart + i;
       const d = new Date(`${startDate}T12:00:00`);
       d.setDate(d.getDate() + offset);
       const loadMin = byDay[offset] ?? 0;
@@ -468,7 +474,11 @@ export default function DashboardScreen() {
             </div>
           )}
 
-          {logNotice && <div className="notice notice--ok">{logNotice}</div>}
+          {logNotice && (
+            <div className={`notice notice--${logFailed ? "error" : "ok"}`} role="status">
+              {logNotice}
+            </div>
+          )}
 
           {recentLogs.length > 0 && (
             <div className="habit-recent-strip">
@@ -558,6 +568,15 @@ export default function DashboardScreen() {
             </Link>
           )}
         </div>
+
+        {activeSprint && dayOffsetFromToday(activeSprint.start_date) > 13 && (
+          <div className="notice notice--warn" style={{ marginBottom: 14 }}>
+            <span>Este horario ya terminó.</span>
+            <Link className="link-button" to="/pareto">
+              Planificar las próximas 2 semanas
+            </Link>
+          </div>
+        )}
 
         {calendarOutOfSync && (
           <div className="notice notice--warn" style={{ marginBottom: 14 }}>

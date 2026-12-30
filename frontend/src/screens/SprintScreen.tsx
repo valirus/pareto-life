@@ -5,6 +5,7 @@ import { apiDownload, apiRequest, errorMessage } from "../api/client";
 import type { Deliverable, Sprint, SprintBlock } from "../api/types";
 import CrisisPanel from "../components/CrisisPanel";
 import InfoBubble from "../components/InfoBubble";
+import { dayOffsetFromToday } from "../lib/format";
 
 const WEEKDAYS = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
 const MONTHS = ["ene", "feb", "mar", "abr", "may", "jun", "jul", "ago", "sep", "oct", "nov", "dic"];
@@ -368,6 +369,8 @@ export default function SprintScreen() {
   const [confirmAction, setConfirmAction] = useState<"deleteOne" | "resetAll" | null>(null);
   const [busyDelete, setBusyDelete] = useState(false);
 
+  const [actionError, setActionError] = useState<string | null>(null);
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -406,6 +409,22 @@ export default function SprintScreen() {
     return days;
   }, [active]);
 
+  const activeId = active?.id;
+  const activeStart = active?.start_date;
+  useEffect(() => {
+    if (activeId === undefined || !activeStart) return;
+    if (queryId !== String(activeId)) setParams({ sprint: String(activeId) }, { replace: true });
+  }, [activeId, activeStart, queryId, setParams]);
+
+  useEffect(() => {
+    if (!activeStart) return;
+    const offset = dayOffsetFromToday(activeStart);
+    const day = offset >= 0 && offset < 14 ? offset : 0;
+    setWeekTab(day >= 7 ? 1 : 0);
+    setSelectedDay(day);
+    setActionError(null);
+  }, [activeId, activeStart]);
+
   const selectSprint = (id: number) => {
     setSelectedBlock(null);
     setConfirmAction(null);
@@ -430,8 +449,9 @@ export default function SprintScreen() {
       if (selectedBlock && selectedBlock.index === blockIndex && updated.blocks_json) {
         setSelectedBlock({ block: updated.blocks_json[blockIndex], index: blockIndex });
       }
+      setActionError(null);
     } catch (err) {
-      setError(errorMessage(err));
+      setActionError(errorMessage(err));
     } finally {
       setTogglingIndex(null);
     }
@@ -486,6 +506,9 @@ export default function SprintScreen() {
       a.click();
       a.remove();
       window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      setActionError(null);
+    } catch (err) {
+      setActionError(errorMessage(err));
     } finally {
       setExporting(false);
     }
@@ -504,8 +527,6 @@ export default function SprintScreen() {
 
   const handlePlanBCreated = (planB: Sprint) => {
     setSprints((prev) => [planB, ...prev.filter((s) => s.id !== planB.id)]);
-    setShowCrisis(false);
-    selectSprint(planB.id);
   };
 
   const hasPlan = Boolean(active?.blocks_json && active.blocks_json.length > 0);
@@ -635,6 +656,12 @@ export default function SprintScreen() {
             </div>
           </div>
 
+          {actionError && (
+            <div className="notice notice--error" role="alert">
+              {actionError}
+            </div>
+          )}
+
           {confirmAction && (
             <div className="confirm-bar" role="alertdialog">
               <span>
@@ -725,7 +752,10 @@ export default function SprintScreen() {
                 key={active.id}
                 sprint={active}
                 onCreated={handlePlanBCreated}
-                onOpenSprint={selectSprint}
+                onOpenSprint={(id) => {
+                  setShowCrisis(false);
+                  selectSprint(id);
+                }}
               />
             </section>
           )}

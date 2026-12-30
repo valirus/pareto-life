@@ -12,7 +12,7 @@ class PillarIn(BaseModel):
 
 
 class PillarUpdate(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
     name: str | None = Field(default=None, min_length=1, max_length=60)
     color: str | None = Field(default=None, pattern=r"^#[0-9A-Fa-f]{6}$")
@@ -56,7 +56,7 @@ class ActivityIn(BaseModel):
 
 
 class ActivityUpdate(BaseModel):
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
     name: str | None = Field(default=None, min_length=1, max_length=120)
     pillar_id: int | None = None

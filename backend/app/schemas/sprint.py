@@ -1,4 +1,4 @@
-from datetime import date, datetime
+from datetime import date, datetime, timezone
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -45,6 +45,11 @@ class SprintOut(BaseModel):
     parent_sprint_id: int | None = None
     label: str | None = None
     created_at: datetime
+
+    @field_validator("created_at")
+    @classmethod
+    def _as_utc(cls, v: datetime) -> datetime:
+        return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
 
 
 class ProgressIn(BaseModel):

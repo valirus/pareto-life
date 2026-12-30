@@ -52,9 +52,7 @@ def update_pillar(
     db: Session = Depends(get_db),
 ) -> Pillar:
     pillar = _owned_pillar(db, user.id, pillar_id)
-    data = payload.model_dump(exclude_unset=True)
-    if "name" in data and data["name"] is not None:
-        data["name"] = data["name"].strip()
+    data = payload.model_dump(exclude_unset=True, exclude_none=True)
     for k, v in data.items():
         setattr(pillar, k, v)
     try:

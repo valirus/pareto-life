@@ -8,10 +8,10 @@ import {
   type ReactNode,
 } from "react";
 
-import { apiRequest, clearToken, getToken, setToken } from "../api/client";
+import { ApiError, apiRequest, clearToken, getToken, setToken } from "../api/client";
 import type { TokenResponse, User } from "../api/types";
 
-type AuthStatus = "loading" | "anon" | "authed";
+type AuthStatus = "loading" | "anon" | "authed" | "offline";
 
 interface AuthContextValue {
   status: AuthStatus;
@@ -40,8 +40,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
     let cancelled = false;
     loadMe()
-      .catch(() => {
+      .catch((err) => {
         if (cancelled) return;
+        if (!(err instanceof ApiError && err.status === 401)) {
+          setStatus("offline");
+          return;
+        }
         clearToken();
         setUser(null);
         setStatus("anon");

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState, type FormEvent } from "react";
 
 import { apiRequest, errorMessage } from "../api/client";
 import type { CrisisInput, ReoptimizeOut, Sprint } from "../api/types";
-import { formatNumber } from "../lib/format";
+import { formatHours, formatNumber } from "../lib/format";
 import DiffTable from "./DiffTable";
 
 interface Props {
@@ -159,7 +159,7 @@ export default function CrisisPanel({ sprint, onCreated, onOpenSprint }: Props) 
         </div>
         <div className="actions">
           <button type="submit" className="btn btn--primary" disabled={busy}>
-            {busy ? "Calculando Plan B…" : "Simular crisis → Plan B"}
+            {busy ? "Calculando Plan B…" : "Crear plan B"}
           </button>
         </div>
       </form>
@@ -190,15 +190,15 @@ export default function CrisisPanel({ sprint, onCreated, onOpenSprint }: Props) 
 
           <dl className="stat-strip">
             <div>
-              <dt>Capacidad nueva</dt>
-              <dd className="num">{formatNumber(result.new_capacity_min)} min/sem</dd>
+              <dt>Tiempo disponible</dt>
+              <dd className="num">{formatHours(result.new_capacity_min)}/sem</dd>
             </div>
             <div>
-              <dt>Δ semanal</dt>
-              <dd className="num">−{formatNumber(result.delta_weekly_min)} min</dd>
+              <dt>Tiempo perdido</dt>
+              <dd className="num">{formatHours(result.delta_weekly_min)}/sem</dd>
             </div>
             <div>
-              <dt>Pérdida utilidad</dt>
+              <dt>Impacto en tus metas</dt>
               <dd className="num">{formatNumber(result.utility_loss_total, 1)}</dd>
             </div>
             <div>

@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import desc, select
 from sqlalchemy.orm import Session
 
@@ -38,6 +38,11 @@ class HabitLogOut(BaseModel):
     completed: bool
     note: str | None
     logged_at: datetime
+
+    @field_validator("logged_at")
+    @classmethod
+    def _as_utc(cls, v: datetime) -> datetime:
+        return v if v.tzinfo else v.replace(tzinfo=timezone.utc)
 
 
 @router.get("/logs", response_model=list[HabitLogOut])

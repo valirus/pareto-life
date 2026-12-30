@@ -24,6 +24,19 @@ function AppRoutes() {
     );
   }
 
+  if (status === "offline") {
+    return (
+      <main className="page-shell">
+        <div className="notice notice--error" role="alert">
+          No pudimos conectar con el servidor. Tu sesión sigue guardada.
+        </div>
+        <button type="button" className="btn" onClick={() => window.location.reload()}>
+          Reintentar
+        </button>
+      </main>
+    );
+  }
+
   if (status === "anon") {
     return (
       <Routes>

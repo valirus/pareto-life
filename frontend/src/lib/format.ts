@@ -1,3 +1,11 @@
+/** Días entre la fecha de inicio (YYYY-MM-DD) y hoy, en hora local. */
+export function dayOffsetFromToday(startDate: string): number {
+  const start = new Date(`${startDate}T12:00:00`);
+  const today = new Date();
+  today.setHours(12, 0, 0, 0);
+  return Math.round((today.getTime() - start.getTime()) / 86_400_000);
+}
+
 export function formatNumber(value: number, digits = 0): string {
   return value.toLocaleString("es-ES", {
     minimumFractionDigits: digits,

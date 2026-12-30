@@ -162,7 +162,11 @@ def update_activity(
     db: Session = Depends(get_db),
 ) -> ActivityOut:
     act = _owned_activity(db, user.id, activity_id)
-    data = payload.model_dump(exclude_unset=True)
+    data = {
+        k: v
+        for k, v in payload.model_dump(exclude_unset=True).items()
+        if v is not None or k == "fixed_slots"
+    }
     if "pillar_id" in data and data["pillar_id"] is not None:
         pillar = _owned_pillar(db, user.id, data["pillar_id"])
     else:

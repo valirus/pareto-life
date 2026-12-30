@@ -13,6 +13,7 @@ export default function AuthScreen() {
   const [confirm, setConfirm] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [showPassword, setShowPassword] = useState(false);
 
   const switchMode = (next: Mode) => {
     setMode(next);
@@ -133,13 +134,16 @@ export default function AuthScreen() {
               <input
                 id="auth-password"
                 name="password"
-                type="password"
+                type={showPassword ? "text" : "password"}
                 autoComplete={mode === "login" ? "current-password" : "new-password"}
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 aria-invalid={error ? "true" : undefined}
                 required
               />
+              <button type="button" className="link-button" onClick={() => setShowPassword((v) => !v)}>
+                {showPassword ? "Ocultar contraseña" : "Mostrar contraseña"}
+              </button>
               {mode === "register" && <span className="hint">Mínimo 8 caracteres.</span>}
             </div>
             {mode === "register" && (
