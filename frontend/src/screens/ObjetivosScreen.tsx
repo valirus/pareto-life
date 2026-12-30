@@ -395,6 +395,7 @@ export default function ObjetivosScreen() {
       setPillars(pils);
       setOverhead(ov);
       if (pils.length > 0) setNewPillarId((cur) => cur || pils[0].id);
+      if (acts.filter((a) => a.active).length === 0) setShowAdd(true);
     } catch (err) {
       setError(errorMessage(err));
     } finally {
@@ -453,10 +454,7 @@ export default function ObjetivosScreen() {
       setFormErr("Indica cuántas horas quieres dedicarle.");
       return;
     }
-    if (!newPillarId && pillars.length === 0) {
-      setFormErr("Primero necesitas un área creada.");
-      return;
-    }
+
 
     const isDaily = newFreq === "daily";
     const effKind: ActivityKind = isDaily
@@ -471,11 +469,28 @@ export default function ObjetivosScreen() {
     setCreating(true);
     setFormErr(null);
     try {
+      let targetPillarId = newPillarId || pillars[0]?.id || 0;
+      if (!targetPillarId) {
+        const defaults = [
+          { name: "Estudio / Trabajo", color: "#34506B", position: 0 },
+          { name: "Salud", color: "#3C6B4A", position: 1 },
+          { name: "Personal", color: "#7A2E1C", position: 2 },
+          { name: "Descanso", color: "#5C5A6E", position: 3 },
+        ];
+        const createdPillars = await Promise.all(
+          defaults.map((d) =>
+            apiRequest<Pillar>("/api/pillars", { method: "POST", body: d }),
+          ),
+        );
+        setPillars(createdPillars);
+        targetPillarId = createdPillars[0].id;
+        setNewPillarId(targetPillarId);
+      }
       const created = await apiRequest<Activity>("/api/activities", {
         method: "POST",
         body: {
           name: newName.trim(),
-          pillar_id: newPillarId || pillars[0].id,
+          pillar_id: targetPillarId,
           priority: newPriority,
           kind: effKind,
           energy: effEnergy,
@@ -682,6 +697,9 @@ export default function ObjetivosScreen() {
                       value={newPillarId}
                       onChange={(e) => setNewPillarId(Number(e.target.value))}
                     >
+                      {pillars.length === 0 && (
+                        <option value={0}>General (se crea automáticamente)</option>
+                      )}
                       {pillars.map((p) => (
                         <option key={p.id} value={p.id}>
                           {p.name}
