@@ -779,18 +779,28 @@ class OfflineProvider(Provider):
                 if not line.startswith("- "):
                     continue
                 parts = [p.strip() for p in line[2:].split("|")]
-                if len(parts) >= 6:
+                if len(parts) >= 3:
                     try:
-                        activities.append(
-                            {
-                                "name": parts[0],
-                                "pillar": parts[1].split("=", 1)[-1],
-                                "min_min_week": int(parts[2].split("=", 1)[-1]),
-                                "target_min_week": int(parts[3].split("=", 1)[-1]),
-                                "max_min_week": int(parts[4].split("=", 1)[-1]),
-                                "priority": int(parts[5].split("=", 1)[-1]),
-                            }
-                        )
+                        m_min = re.search(r"min=(\d+)", line)
+                        m_tgt = re.search(r"target=(\d+)", line)
+                        m_max = re.search(r"max=(\d+)", line)
+                        m_pri = re.search(r"(?:peso|priority)=(\d+)", line)
+                        m_pil = re.search(r"pillar=([^|]+)", line)
+                        m_knd = re.search(r"kind=([^|]+)", line)
+                        m_eng = re.search(r"energy=([^|]+)", line)
+                        if m_min and m_tgt and m_max and m_pri:
+                            activities.append(
+                                {
+                                    "name": parts[0],
+                                    "pillar": m_pil.group(1).strip() if m_pil else "",
+                                    "min_min_week": int(m_min.group(1)),
+                                    "target_min_week": int(m_tgt.group(1)),
+                                    "max_min_week": int(m_max.group(1)),
+                                    "priority": int(m_pri.group(1)),
+                                    "kind": m_knd.group(1).strip() if m_knd else "flexible_deliverable",
+                                    "energy": m_eng.group(1).strip() if m_eng else "medium",
+                                }
+                            )
                     except (ValueError, IndexError):
                         continue
         msg_match = re.search(r"MENSAJE DEL USUARIO:\n(.*)", user, re.S)

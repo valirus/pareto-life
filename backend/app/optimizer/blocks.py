@@ -341,6 +341,9 @@ def _schedule_times(
             else:
                 lo = day_base + RELAXED_AWAKE_START
                 hi = day_base + RELAXED_AWAKE_END - dur
+                if lo > hi and dur <= 1440:
+                    lo = day_base
+                    hi = day_base + 1440 - dur
 
         if lo > hi:
             if energy_hard and not (_is_dormir(spec) or _is_comer(spec)):

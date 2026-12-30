@@ -36,6 +36,7 @@ DEFAULT_ENERGY_PROFILE: dict[str, float] = {
     "evening": 2.4,
 }
 PRIOR_WEIGHT = 2.0
+_COACH_CACHE: dict[tuple[int, int, int, str], tuple[str, list[str], str]] = {}
 
 
 def compute_energy_profile(db: Session, user_id: int) -> dict[str, Any]:
@@ -222,7 +223,20 @@ def build_habit_insights(db: Session, user_id: int) -> dict[str, Any]:
     summary, tips = _deterministic_coaching(profile, activities)
     ai_source = "model"
 
+    last_log_id = (
+        db.scalar(
+            select(HabitLog.id)
+            .where(HabitLog.user_id == user_id)
+            .order_by(desc(HabitLog.logged_at), desc(HabitLog.id))
+            .limit(1)
+        )
+        or 0
+    )
     active_provider = resolve_active_provider()
+    cache_key = (user_id, int(profile["total_logs"]), int(last_log_id), active_provider)
+    if cache_key in _COACH_CACHE:
+        summary, tips, ai_source = _COACH_CACHE[cache_key]
+        return {**profile, "summary": summary, "tips": tips, "coach_source": ai_source}
     if active_provider != "offline" and profile["total_logs"] >= 1:
         try:
             provider = build_provider(active_provider)
@@ -254,6 +268,9 @@ def build_habit_insights(db: Session, user_id: int) -> dict[str, Any]:
                     if clean_tips:
                         tips = clean_tips[:3]
                 ai_source = active_provider
+                if len(_COACH_CACHE) > 256:
+                    _COACH_CACHE.clear()
+                _COACH_CACHE[cache_key] = (summary, tips, ai_source)
         except Exception as exc:
             logger.warning("No se pudo generar coaching IA (%s), usando resumen local: %s", active_provider, exc)
 

@@ -61,12 +61,38 @@ def build_system_prompt() -> str:
     )
 
 
+def _summarize_sprint_blocks(
+    sprint_blocks: list[dict[str, Any]] | None,
+    sprint_start: date | None,
+) -> str:
+    if not sprint_blocks or sprint_start is None:
+        return ""
+    by_day: dict[int, list[str]] = {}
+    for b in sprint_blocks:
+        day = int(b.get("day", -1))
+        if 0 <= day < 7:
+            s_mod = int(b.get("start_min", 0)) % 1440
+            e_mod = int(b.get("end_min", 0)) % 1440
+            by_day.setdefault(day, []).append(
+                f"{s_mod // 60:02d}:{s_mod % 60:02d}-{e_mod // 60:02d}:{e_mod % 60:02d} {b.get('name', '')}"
+            )
+    if not by_day:
+        return ""
+    out = ["BLOQUES YA PROGRAMADOS (semana 1):"]
+    for day in sorted(by_day):
+        d = sprint_start + timedelta(days=day)
+        lbl = f"{WEEKDAYS_ES[d.weekday()]} {d.isoformat()}"
+        out.append(f"- {lbl}: " + ", ".join(by_day[day][:8]))
+    return "\n".join(out)
+
+
 def format_user_prompt(
     message: str,
     activities: list[dict[str, Any]],
     sprint_start: date | None = None,
     timezone_name: str = DEFAULT_TZ,
     habit_context: str = "",
+    sprint_blocks: list[dict[str, Any]] | None = None,
 ) -> str:
     try:
         tz = ZoneInfo(timezone_name)
@@ -104,6 +130,9 @@ def format_user_prompt(
                 energy=a.get("energy", ""),
             )
         )
+    blocks_summary = _summarize_sprint_blocks(sprint_blocks, sprint_start)
+    if blocks_summary:
+        lines.append(blocks_summary)
     if habit_context:
         lines.append(habit_context)
     lines.append("MENSAJE DEL USUARIO:")
@@ -117,6 +146,7 @@ def run_chat(
     sprint_start: date | None = None,
     timezone_name: str = DEFAULT_TZ,
     habit_context: str = "",
+    sprint_blocks: list[dict[str, Any]] | None = None,
 ) -> tuple[str, ConstraintPatch | None, str]:
     active = resolve_active_provider()
     if active == "offline":
@@ -131,7 +161,7 @@ def run_chat(
 
     provider = build_provider(active)
     system = build_system_prompt()
-    user = format_user_prompt(message, activities, sprint_start, timezone_name=timezone_name, habit_context=habit_context)
+    user = format_user_prompt(message, activities, sprint_start, timezone_name=timezone_name, habit_context=habit_context, sprint_blocks=sprint_blocks)
     try:
         raw = provider.complete(system, user)
 

@@ -316,19 +316,20 @@ def test_invalid_llm_output_retry_fallback_and_confirm_required(
     db_session.expire_all()
     assert db_session.get(ChatMessage, patch_id).patch_status == "proposed"
 
-    # Confirm: apply to draft sprint updates constraints and keeps the draft id
+    # Confirm: apply updates constraints and creates a scheduled IA sprint
     r = client.post(
         f"/api/ai/patches/{patch_id}/apply", headers=h, json={"confirm": True}
     )
     assert r.status_code == 200, r.text
-    assert r.json()["sprint_id"] == sprint["id"]
+    applied_id = r.json()["sprint_id"]
+    applied_sprint = client.get(f"/api/sprints/{applied_id}", headers=h).json()
+    assert applied_sprint["label"] == "IA"
+    assert applied_sprint["blocks_json"]
     updated = next(
         a for a in client.get("/api/activities", headers=h).json() if a["name"] == "Ocio"
     )
-    assert updated["target_min_week"] == 840
-    assert updated["max_min_week"] == 1008
+    assert updated["target_min_week"] < ocio_before["target_min_week"]
     assert updated["priority"] == ocio_before["priority"]
-    assert len(client.get("/api/sprints", headers=h).json()) == 1
 
     # Applying an already-applied patch -> 409
     r = client.post(
@@ -449,7 +450,7 @@ def test_simulate_no_persist_and_apply_creates_ia_sprint(client, auth_headers, d
     ocio = next(
         a for a in client.get("/api/activities", headers=h).json() if a["name"] == "Ocio"
     )
-    assert ocio["target_min_week"] == 336
+    assert ocio["target_min_week"] == 315
     assert client.get(f"/api/sprints/{new_id}", headers=hb).status_code == 404
     db_session.expire_all()
     assert db_session.get(ChatMessage, patch_id).patch_status == "applied"

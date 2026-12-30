@@ -85,6 +85,7 @@ def chat(
         sprint.start_date if sprint is not None else None,
         timezone_name=tz_name,
         habit_context=format_habit_context(db, user.id),
+        sprint_blocks=sprint.blocks_json if sprint is not None else None,
     )
 
     if patch is not None:
