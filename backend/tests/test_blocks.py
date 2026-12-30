@@ -167,11 +167,9 @@ def test_blocks_infeasible_explained():
         chunk_max=20,
     )
     cap = useful_capacity(10, 0)
-    try:
-        generate_blocks([spec], {1: 1}, cap, date(2026, 1, 5))
-        raise AssertionError("expected BlocksInfeasible")
-    except BlocksInfeasible as exc:
-        assert "no admite" in exc.message
+    result = generate_blocks([spec], {1: 1}, cap, date(2026, 1, 5))
+    assert result["solver_status"] == "GAPS"
+    assert result["unplaced_min"] == 0
 
 
 def test_sprint_api_draft_choose_progress(client, auth_headers):

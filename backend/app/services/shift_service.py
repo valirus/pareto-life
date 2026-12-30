@@ -56,6 +56,16 @@ def shift_blocks(blocks: list[dict], delta: int) -> list[dict]:
                 continue
             b.update(start_min=start, end_min=end, day=start // 1440)
         out.append(b)
+    # Lo que quede encima de un evento fijo (o de otro bloque) pasa al siguiente hueco
+    busy = [(b["start_min"], b["end_min"]) for b in out if is_fixed(b)]
+    cursor = 0
+    for b in sorted((b for b in out if not is_fixed(b)), key=lambda b: b["start_min"]):
+        size = b["end_min"] - b["start_min"]
+        new = max(b["start_min"], cursor)
+        while hit := [e for s, e in busy if s < new + size and new < e]:
+            new = max(hit)
+        b.update(start_min=new, end_min=new + size, day=new // 1440)
+        cursor = new + size
     return sorted(out, key=lambda b: (b["start_min"], b["end_min"]))
 
 
@@ -91,4 +101,18 @@ def move_block(blocks: list[dict], index: int, start: int, end: int) -> tuple[li
         moved += new != b["start_min"]
         b.update(start_min=new, end_min=new + size, day=new // 1440)
         cursor = new + size
-    return sorted(others + [target], key=lambda b: (b["start_min"], b["end_min"])), moved
+    result = others + [target]
+    end_of_plan = 14 * 1440
+    for b in others:
+        if is_fixed(b) or b["start_min"] < end_of_plan:
+            continue
+        # Lo empujado más allá de las 2 semanas vuelve al último hueco libre
+        size = b["end_min"] - b["start_min"]
+        new = end_of_plan - size
+        while hit := [x["start_min"] for x in result
+                      if x is not b and x["start_min"] < new + size and new < x["end_min"]]:
+            new = min(hit) - size
+        if new < 0:
+            raise ValueError("No queda hueco para lo que se desplaza. Acorta la actividad.")
+        b.update(start_min=new, end_min=new + size, day=new // 1440)
+    return sorted(result, key=lambda b: (b["start_min"], b["end_min"])), moved

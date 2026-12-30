@@ -92,6 +92,7 @@ def generate_for_choice(
     choice["energy_alignment_pct"] = int(result.get("energy_alignment_pct", 100))
     choice["peak_stage"] = result.get("peak_stage", "morning")
     choice["trimmed_pct"] = result["trimmed_pct"]
+    choice["unplaced_min"] = result["unplaced_min"]
     choice["urgent_events"] = events
     if prev is not None:
         done = rebase_done(prev.blocks_json, (start_date - prev.start_date).days)

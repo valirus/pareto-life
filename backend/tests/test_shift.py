@@ -12,4 +12,4 @@ def test_fixed_events_do_not_move():
         {"activity_id": 1, "start_min": 480, "end_min": 540, "day": 0},
         {"activity_id": 0, "start_min": 600, "end_min": 660, "day": 0},
     ]
-    assert [b["start_min"] for b in shift_blocks(blocks, 90)] == [570, 600]
+    assert [b["start_min"] for b in shift_blocks(blocks, 90)] == [600, 660]

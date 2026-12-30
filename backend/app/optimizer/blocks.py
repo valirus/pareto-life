@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import time
 from dataclasses import dataclass, field
 from datetime import date
 
 from ortools.sat.python import cp_model
 
 from app.optimizer.capacity import HORIZON_MIN, Capacity
+from app.optimizer.fallback import fill_gaps
 from app.optimizer.types import ActivitySpec
 
 H = HORIZON_MIN
@@ -510,22 +512,41 @@ def generate_blocks(specs, allocations, capacity, start_date, **kwargs) -> dict:
 
 
 def _generate_trimmed(specs, allocations, capacity, start_date, **kwargs) -> dict:
-    error = None
-    for factor in (1.0, 0.9, 0.8, 0.65, 0.5):
-        trial = {
-            s.id: allocations.get(s.id, 0)
-            if factor == 1.0 or _is_dormir(s) or _is_comer(s)
-            else int(allocations.get(s.id, 0) * factor) // 15 * 15
-            for s in specs
-        }
-        try:
-            result = _generate_exact(specs, trial, capacity, start_date, **kwargs)
-        except BlocksInfeasible as exc:
-            error = error or exc
-            continue
-        result["trimmed_pct"] = round((1 - factor) * 100)
+    kwargs.setdefault("time_limit", 8.0)
+    try:
+        result = _generate_exact(specs, allocations, capacity, start_date, **kwargs)
+        result.update(trimmed_pct=0, unplaced_min=0)
         return result
-    raise error
+    except BlocksInfeasible:
+        events = list(kwargs.get("fixed_events") or [])
+        blocked = list(kwargs.get("blocked_intervals") or [])
+        blocked += [(e["start_min"], e["end_min"]) for e in events]
+        rows, missing = fill_gaps(specs, allocations, blocked, events)
+    for row in rows:
+        row["stage"] = _stage_for_minute(row["start_min"] % 1440)
+    deliverables = []
+    for spec in specs:
+        quota = int(allocations.get(spec.id, 0) or 0)
+        if quota > 0 and spec.kind == "flexible_deliverable":
+            for week in (1, 2):
+                deliverables.append({"activity": spec.name, "activity_id": spec.id, "week": week,
+                                     "quota_min": quota, "target_days": 3, "done_min": 0})
+        for row in rows:
+            if row["activity_id"] == spec.id and spec.kind == "flexible_deliverable":
+                row["deliverable_week"] = 1 if row["day"] < 7 else 2
+    profile = kwargs.get("energy_profile") or DEFAULT_ENERGY_PROFILE
+    return {
+        "blocks": rows,
+        "deliverables": deliverables,
+        "energy_relaxed": True,
+        "energy_alignment_pct": 0,
+        "peak_stage": max(profile, key=lambda k: profile[k]),
+        "solver_status": "GAPS",
+        "solver": "gaps",
+        "timezone": kwargs.get("timezone", "America/Lima"),
+        "trimmed_pct": 0,
+        "unplaced_min": missing,
+    }
 
 
 def _generate_exact(
@@ -541,6 +562,7 @@ def _generate_exact(
     energy_profile: dict[str, float] | None = None,
     preferred_tod: dict[int, int] | None = None,
 ) -> dict:
+    deadline = time.monotonic() + 8
     profile = energy_profile or DEFAULT_ENERGY_PROFILE
     blocked: list[tuple[int, int]] = list(blocked_intervals or [])
     visible_fixed: list[dict] = []
@@ -621,6 +643,8 @@ def _generate_exact(
     if not scheduled and status in (cp_model.INFEASIBLE, cp_model.MODEL_INVALID):
         for caps_try in (strict_caps, relaxed_caps, None):
             for fallback_mode in ("fixed", "linear"):
+                if time.monotonic() > deadline:
+                    break
                 try:
                     alt_plans = _plan_days(
                         specs,

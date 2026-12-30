@@ -722,6 +722,12 @@ export default function SprintScreen() {
               Dormir y comer siguen igual.
             </div>
           )}
+          {Number(active.pareto_choice_json?.unplaced_min ?? 0) > 0 && (
+            <div className="notice notice--warn">
+              Quedaron {Math.ceil(Number(active.pareto_choice_json?.unplaced_min) / 60)} h por semana sin hueco.
+              Baja las horas de alguna actividad.
+            </div>
+          )}
           <p className="muted">Toca una actividad para moverla o cambiar cuánto dura.</p>
 
           {viewMode === "week" ? (
