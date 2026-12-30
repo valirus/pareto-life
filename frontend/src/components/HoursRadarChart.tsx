@@ -212,7 +212,7 @@ export default function HoursRadarChart({ solution, activities }: Props) {
                 )}
               />
               <PolarRadiusAxis
-                angle={90}
+                angle={120}
                 tickCount={4}
                 tickFormatter={(value: number) => `${Math.round(value)}h`}
                 tick={{
@@ -222,7 +222,7 @@ export default function HoursRadarChart({ solution, activities }: Props) {
                 }}
                 tickLine={false}
                 axisLine={false}
-              />
+          />
               <Tooltip content={<RadarTooltip />} />
               <Radar
                 name="Horas"
