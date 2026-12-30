@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 
 import { apiRequest, errorMessage } from "../api/client";
 import type { Activity, ParetoOut, ParetoSolution, Sprint } from "../api/types";
+import HoursRadarChart from "../components/HoursRadarChart";
 
 interface CuratedPlan {
   key: string;
@@ -418,6 +419,8 @@ export default function ParetoScreen() {
                 );
               })}
             </div>
+
+            <HoursRadarChart solution={selectedPlan.solution} activities={activities} />
 
           </div>
 
