@@ -3,11 +3,12 @@ import { Link } from "react-router-dom";
 
 import { apiRequest, errorMessage } from "../api/client";
 import type { Activity, ActivityPayload, EnergyLevel, Overhead, Pillar } from "../api/types";
+import InfoBubble from "../components/InfoBubble";
 
 const MOMENT_OPTIONS: { value: EnergyLevel; label: string }[] = [
-  { value: "high", label: "Mañana (foco)" },
-  { value: "medium", label: "Día (normal)" },
-  { value: "low", label: "Tarde / noche" },
+  { value: "high", label: "Alta (tu pico de foco)" },
+  { value: "medium", label: "Media (normal)" },
+  { value: "low", label: "Baja (horas livianas)" },
   { value: "rest", label: "Descanso" },
 ];
 
@@ -79,7 +80,6 @@ function ActivityRow({
       setError("Horas debe ser un número mayor a 0.");
       return;
     }
-    // Mantiene proporciones seguras de min/max sin pedirlas al usuario
     const minMin = Math.min(activity.min_min_week, targetMin);
     const maxMin = Math.max(activity.max_min_week, targetMin);
 
@@ -181,7 +181,7 @@ function ActivityRow({
         <option value="1">1 · Opcional</option>
       </select>
       <select
-        aria-label={`Momento de ${activity.name}`}
+        aria-label={`Energía de ${activity.name}`}
         value={energy}
         onChange={(e) => {
           setSaved(false);
@@ -225,9 +225,9 @@ function ActivityRow({
 export default function ObjetivosScreen() {
   const [pillars, setPillars] = useState<Pillar[]>([]);
   const [activities, setActivities] = useState<Activity[]>([]);
-  const [overhead, setOverhead] = useState<Overhead | null>(null);
+  const [overhead, setOverhead] = useState<Overhead null |>(null);
   const [bufferPct, setBufferPct] = useState(10);
-  const [fixedOverhead, setFixedOverhead] = useState(0);
+  const [fixedHours, setFixedHours] = useState(0);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [notice, setNotice] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
@@ -257,7 +257,7 @@ export default function ObjetivosScreen() {
       setActivities(a);
       setOverhead(o);
       setBufferPct(o.buffer_pct);
-      setFixedOverhead(o.fixed_overhead_min_week);
+      setFixedHours(Math.round((o.fixed_overhead_min_week / 60) * 10) / 10);
       setNewPillarId((prev) => prev || (p[0] ? String(p[0].id) : ""));
     } catch (err) {
       setLoadError(errorMessage(err));
@@ -270,16 +270,18 @@ export default function ObjetivosScreen() {
     void loadAll();
   }, [loadAll]);
 
+  const fixedOverheadMin = Math.max(0, Math.min(5000, Math.round(fixedHours * 60)));
+
   const totalTargetMin = useMemo(
     () => activities.filter((a) => a.active).reduce((sum, a) => sum + a.target_min_week, 0),
     [activities],
   );
   const capacityMin = useMemo(() => {
-    const h = Math.min(10080, Math.max(0, Number.isFinite(fixedOverhead) ? fixedOverhead : 0));
     const b = Math.min(50, Math.max(0, Number.isFinite(bufferPct) ? bufferPct : 0));
-    return Math.max(0, Math.floor((10080 - h) * (1 - b / 100)));
-  }, [bufferPct, fixedOverhead]);
+    return Math.max(0, Math.floor((10080 - fixedOverheadMin) * (1 - b / 100)));
+  }, [bufferPct, fixedOverheadMin]);
 
+  const bufferHoursApprox = Math.round((((10080 - fixedOverheadMin) * (bufferPct / 100)) / 60) * 10) / 10;
   const over = totalTargetMin > capacityMin;
   const fillPct = Math.min(100, capacityMin > 0 ? (totalTargetMin / capacityMin) * 100 : 0);
 
@@ -376,10 +378,10 @@ export default function ObjetivosScreen() {
     try {
       const updated = await apiRequest<Overhead>("/api/overhead", {
         method: "PUT",
-        body: { buffer_pct: bufferPct, fixed_overhead_min_week: fixedOverhead },
+        body: { buffer_pct: bufferPct, fixed_overhead_min_week: fixedOverheadMin },
       });
       setOverhead(updated);
-      setNotice({ kind: "ok", text: "Ajustes de descanso guardados." });
+      setNotice({ kind: "ok", text: "Margen libre guardado." });
     } catch (err) {
       setNotice({ kind: "error", text: errorMessage(err) });
     } finally {
@@ -412,7 +414,7 @@ export default function ObjetivosScreen() {
   const sorted = [...activities].sort((a, b) => b.priority - a.priority || a.id - b.id);
   const overheadDirty =
     overhead !== null &&
-    (bufferPct !== overhead.buffer_pct || fixedOverhead !== overhead.fixed_overhead_min_week);
+    (bufferPct !== overhead.buffer_pct || fixedOverheadMin !== overhead.fixed_overhead_min_week);
 
   return (
     <main className="page-shell">
@@ -420,11 +422,11 @@ export default function ObjetivosScreen() {
         <div>
           <h1>Tus actividades semanales</h1>
           <p className="lede">
-            Define cuántas horas a la semana quieres dedicar a cada cosa y su prioridad.
+            Define tus horas, prioridad y nivel de energía; el optimizador cruza eso con tus picos del día.
           </p>
         </div>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-          <Link to="/pareto" className="btn btn--primary">
+          <Link className="btn btn--primary" to="/pareto">
             Armar mi calendario →
           </Link>
         </div>
@@ -441,13 +443,14 @@ export default function ObjetivosScreen() {
 
       <div className={`simple-meter ${over ? "simple-meter--over" : ""}`}>
         <div className="simple-meter__top">
-          <span>
+          <span className="inline-label">
             <strong>{formatHours(totalTargetMin)}</strong> planeadas de{" "}
             <strong>{formatHours(capacityMin)}</strong> disponibles por semana
+            <InfoBubble ${bufferPct}% (${bufferHoursApprox} 168 Reservamos así de h) h. horario imprevistos label="Tiempo disponible" margen para pausas, queda realista.`} respiro semana text="{`Tu" tiene tu y/>
           </span>
           <span className={over ? "simple-meter__alert" : "muted"}>
             {over
-              ? `Sobran ${formatHours(totalTargetMin - capacityMin)} — el planificador recortará lo menos prioritario`
+              ? `Te pasaste ${formatHours(totalTargetMin - capacityMin)} — se recortará lo de menor prioridad`
               : `${formatHours(capacityMin - totalTargetMin)} libres`}
           </span>
         </div>
@@ -482,20 +485,22 @@ export default function ObjetivosScreen() {
           </div>
         ) : (
           <div className="simple-act-list">
-            <div className="simple-act-row simple-act-row--head" aria-hidden="true">
+            <div className="simple-act-row simple-act-row--head">
               <span>Actividad</span>
               <span>Categoría</span>
               <span>Horas/sem</span>
-              <span>Prioridad</span>
-              <span>Momento</span>
+              <span className="inline-label">
+                Prioridad
+                <InfoBubble label="Prioridad (1 a 5)" text="El optimizador protege primero tus actividades 5 y 4 cuando falta tiempo, y les asigna tus mejores horas de energía del día."/>
+              </span>
+              <span className="inline-label">
+                Energía
+                <InfoBubble label="Nivel de energía" text="Indica cuánta concentración exige la actividad. El motor CP-SAT ubica las de energía alta en tus picos aprendidos y las bajas en tus horas más tranquilas."/>
+              </span>
               <span />
             </div>
             {sorted.map((act) => (
-              <ActivityRow
-                key={act.id}
-                activity={act}
-                pillars={pillars}
-                onUpdated={(updated) =>
+              <ActivityRow activity="{act}" key="{act.id}" onUpdated="{(updated)" pillars="{pillars}">
                   setActivities((prev) => prev.map((x) => (x.id === updated.id ? updated : x)))
                 }
                 onDeleted={(id) => setActivities((prev) => prev.filter((x) => x.id !== id))}
@@ -566,8 +571,50 @@ export default function ObjetivosScreen() {
       </section>
 
       <details className="simple-advanced">
-        <summary>Ajustes avanzados (categorías, margen libre y plantillas)</summary>
+        <summary>Opciones adicionales (margen de respiro, categorías y plantillas)</summary>
         <div className="simple-advanced__body">
+          <div className="inline-row">
+            <label className="inline-label">
+              Margen de respiro (%):
+              <InfoBubble label="Margen de respiro (colchón)" text="Porcentaje de tu semana que dejamos vacío a propósito (ej. 10% ≈ 17 h) para pausas, traslados o imprevistos. Así tu horario no queda pegado minuto a minuto."/>
+              <input
+                type="number"
+                min={0}
+                max={40}
+                value={bufferPct}
+                onChange={(e) => setBufferPct(Number(e.target.value))}
+                style={{ width: 72, marginLeft: 4 }}
+              />
+              <span className="muted" style={{ fontSize: "var(--text-xs)" }}>
+                (≈ {bufferHoursApprox} h/sem)
+              </span>
+            </label>
+
+            <label className="inline-label">
+              Horas fijas fuera del plan:
+              <InfoBubble label="Horas fijas fuera del plan" text="Tiempo semanal ya ocupado que no quieres agregar como actividad (por ejemplo, transporte diario o tareas domésticas)."/>
+              <input
+                type="number"
+                min={0}
+                max={80}
+                step={0.5}
+                value={fixedHours}
+                onChange={(e) => setFixedHours(Number(e.target.value))}
+                style={{ width: 76, marginLeft: 4 }}
+              />
+              <span className="muted" style={{ fontSize: "var(--text-xs)" }}>h/sem</span>
+            </label>
+
+            <button
+              type="button"
+              className="btn btn--sm"
+              disabled={savingOverhead || !overheadDirty}
+              onClick={() => void saveOverhead()}
+            >
+              {savingOverhead ? "Guardando…" : "Guardar"}
+            </button>
+          </div>
+
           <form onSubmit={addPillar} className="inline-row">
             <input
               placeholder="Nueva categoría (ej. Universidad)"
@@ -579,40 +626,6 @@ export default function ObjetivosScreen() {
               + Categoría
             </button>
           </form>
-
-          <div className="inline-row">
-            <label>
-              Colchón libre (%):
-              <input
-                type="number"
-                min={0}
-                max={50}
-                value={bufferPct}
-                onChange={(e) => setBufferPct(Number(e.target.value))}
-                style={{ width: 72, marginLeft: 8 }}
-              />
-            </label>
-            <label>
-              Tiempo fijo no agendable (min/sem):
-              <input
-                type="number"
-                min={0}
-                max={5000}
-                step={30}
-                value={fixedOverhead}
-                onChange={(e) => setFixedOverhead(Number(e.target.value))}
-                style={{ width: 92, marginLeft: 8 }}
-              />
-            </label>
-            <button
-              type="button"
-              className="btn btn--sm"
-              disabled={savingOverhead || !overheadDirty}
-              onClick={() => void saveOverhead()}
-            >
-              {savingOverhead ? "Guardando…" : "Guardar"}
-            </button>
-          </div>
 
           <div className="inline-row">
             <button

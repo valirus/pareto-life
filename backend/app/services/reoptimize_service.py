@@ -13,6 +13,7 @@ from app.optimizer.blocks import HORIZON_MIN, BlocksInfeasible, generate_blocks
 from app.optimizer.pareto import maximize_utility, score_axes
 from app.schemas.sprint import CrisisIn
 from app.services.diff_service import build_diff, is_hard_min_anchor
+from app.services.habit_service import compute_energy_profile
 
 WAKE_START = 6 * 60
 WAKE_END = 22 * 60
@@ -185,6 +186,7 @@ def reoptimize_sprint(
                 }
             )
 
+    energy_prof = compute_energy_profile(db, sprint.user_id)
     try:
         result = generate_blocks(
             specs,
@@ -194,6 +196,7 @@ def reoptimize_sprint(
             timezone=sprint.timezone,
             blocked_intervals=blocked,
             fixed_events=fixed_events,
+            energy_profile=energy_prof["scores"],
         )
     except BlocksInfeasible as exc:
         raise CrisisError(exc.message) from exc

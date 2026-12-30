@@ -15,6 +15,20 @@ AWAKE_END = 1350           # 22:30
 RELAXED_AWAKE_START = 360  # 06:00 (nunca madrugada 00:00-05:59)
 RELAXED_AWAKE_END = 1365   # 22:45
 
+# Etapas reales del día (minutos desde medianoche)
+DAY_STAGES: tuple[tuple[str, int, int], ...] = (
+    ("morning", 360, 690),     # 06:00 - 11:30
+    ("midday", 690, 870),      # 11:30 - 14:30
+    ("afternoon", 870, 1110),  # 14:30 - 18:30
+    ("evening", 1110, 1365),   # 18:30 - 22:45
+)
+DEFAULT_ENERGY_PROFILE: dict[str, float] = {
+    "morning": 4.2,
+    "midday": 3.4,
+    "afternoon": 2.9,
+    "evening": 2.4,
+}
+
 
 class BlocksInfeasible(Exception):
     def __init__(self, message: str):
@@ -58,17 +72,33 @@ def _is_comer(spec: ActivitySpec) -> bool:
     return spec.kind == "anchor_daily" and spec.name.strip().lower().startswith("comer")
 
 
-def _energy_window(energy: str) -> tuple[int, int]:
-    """Ventana horaria realista en minutos del día (siempre dentro del horario despierto)."""
-    if energy == "high":
-        return (420, 1140)   # 07:00 - 19:00 (mañana y tarde productiva)
-    if energy == "medium":
-        return (420, 1290)   # 07:00 - 21:30 (horario diurno normal, nunca 00:00)
-    if energy == "low":
-        return (780, 1350)   # 13:00 - 22:30 (tarde/noche razonable)
-    if energy == "rest":
-        return (1260, 1380)  # 21:00 - 23:00
-    return (AWAKE_START, AWAKE_END)
+def _stage_for_minute(min_of_day: int) -> str:
+    for name, lo, hi in DAY_STAGES:
+        if lo <= min_of_day < hi:
+            return name
+    return "evening" if min_of_day >= 1110 else "morning"
+
+
+def _stage_penalty(spec: ActivitySpec, stage_name: str, profile: dict[str, float]) -> int:
+    scores = {k: float(profile.get(k, DEFAULT_ENERGY_PROFILE[k])) for k, _, _ in DAY_STAGES}
+    max_s = max(scores.values())
+    min_s = min(scores.values())
+    s_val = scores[stage_name]
+    pri = max(1, min(5, int(spec.priority)))
+
+    if spec.energy == "high":
+        # Alta concentración: prioridad 5 tiene 5x más fuerza para reclamar el pico de energía
+        return int(round(pri * 28.0 * (max_s - s_val)))
+    if spec.energy == "medium":
+        target = 0.65 * max_s + 0.35 * min_s
+        return int(round(pri * 12.0 * abs(s_val - target)))
+    if spec.energy == "low":
+        # Baja energía: prefiere valles para no robar el pico de energía a tareas exigentes
+        return int(round(pri * 15.0 * (s_val - min_s)))
+    if spec.energy == "rest":
+        order = {"evening": 0, "afternoon": 35, "midday": 70, "morning": 110}
+        return pri * order.get(stage_name, 50)
+    return 0
 
 
 def _anchor_target(T: int, n: int, cmin: int, cmax: int, name: str) -> int:
@@ -123,7 +153,7 @@ def _plan_days(
         used_fixed = False
         long_by_day: list[list] = [[] for _ in range(14)]
 
-        for spec in sorted(specs, key=lambda s: (s.id, s.name)):
+        for spec in sorted(specs, key=lambda s: (-s.priority, s.id, s.name)):
             x = int(allocations.get(spec.id, 0) or 0)
             if x <= 0:
                 continue
@@ -277,7 +307,9 @@ def _schedule_times(
     energy_hard: bool,
     time_limit: float,
     num_search_workers: int,
+    energy_profile: dict[str, float] | None = None,
 ):
+    profile = energy_profile or DEFAULT_ENERGY_PROFILE
     model = cp_model.CpModel()
     scheduled: list[_ScheduledBlock] = []
     objective_terms = []
@@ -290,7 +322,6 @@ def _schedule_times(
         window = None
 
         if _is_dormir(spec):
-            # Dormir siempre en la noche: entre 21:30 y 23:00
             lo, hi = day_base + 1290, day_base + 1380
         elif _is_comer(spec) and b.window is not None:
             ws, we = b.window
@@ -298,13 +329,10 @@ def _schedule_times(
             hi = day_base + we - dur
             window = (day_base + ws, day_base + we)
         else:
-            win = _energy_window(spec.energy)
             if energy_hard:
-                e_lo, e_hi = win
-                lo = day_base + e_lo
-                hi = day_base + e_hi - dur
+                lo = day_base + AWAKE_START
+                hi = day_base + AWAKE_END - dur
             else:
-                # Incluso relajado, NUNCA antes de las 06:00 ni después de las 22:45
                 lo = day_base + RELAXED_AWAKE_START
                 hi = day_base + RELAXED_AWAKE_END - dur
 
@@ -327,17 +355,28 @@ def _schedule_times(
         iv = model.new_interval_var(start, dur, end, f"iv_{spec.id}_{b.idx}")
 
         if _is_dormir(spec):
-            model.add(end <= day_base + 1440 + 450)  # despierta a más tardar 07:30
+            model.add(end <= day_base + 1440 + 450)
         if window is not None:
             model.add(start >= window[0])
             model.add(end <= window[1])
 
-        if not _is_dormir(spec) and not _is_comer(spec) and not energy_hard:
-            e_lo, e_hi = _energy_window(spec.energy)
-            dev = model.new_bool_var(f"edev_{spec.id}_{b.idx}")
-            model.add(start >= day_base + e_lo).only_enforce_if(dev.Not())
-            model.add(end <= day_base + e_hi).only_enforce_if(dev.Not())
-            objective_terms.append(300 * dev)
+        # Optimización real: cruzar etapa del día (curva de energía aprendida) × prioridad
+        if not _is_dormir(spec) and not _is_comer(spec):
+            stage_bools = []
+            for st_name, st_lo, st_hi in DAY_STAGES:
+                b_lo = max(lo, day_base + st_lo)
+                b_hi = min(hi, day_base + st_hi - 1)
+                if b_lo > b_hi:
+                    continue
+                bv = model.new_bool_var(f"st_{spec.id}_{b.idx}_{st_name}")
+                model.add(start >= b_lo).only_enforce_if(bv)
+                model.add(start <= b_hi).only_enforce_if(bv)
+                stage_bools.append(bv)
+                pen = _stage_penalty(spec, st_name, profile)
+                if pen > 0:
+                    objective_terms.append(pen * bv)
+            if stage_bools:
+                model.add_exactly_one(stage_bools)
 
         if spec.kind == "fixed_preferred":
             slots = list(spec.fixed_slots or [])
@@ -365,7 +404,7 @@ def _schedule_times(
             if slot_bools:
                 pref = model.new_bool_var(f"prefany_{spec.id}_{b.idx}")
                 model.add_max_equality(pref, slot_bools)
-                objective_terms.append(2 * (1 - pref))
+                objective_terms.append(120 * (1 - pref))
 
         scheduled.append(_ScheduledBlock(b, start, end, iv))
 
@@ -401,7 +440,9 @@ def generate_blocks(
     fixed_events: list[dict] | None = None,
     time_limit: float = 15.0,
     num_search_workers: int = 1,
+    energy_profile: dict[str, float] | None = None,
 ) -> dict:
+    profile = energy_profile or DEFAULT_ENERGY_PROFILE
     blocked: list[tuple[int, int]] = list(blocked_intervals or [])
     visible_fixed: list[dict] = []
     for ev in fixed_events or []:
@@ -421,12 +462,12 @@ def generate_blocks(
     def _try_schedule(day_plans: list[_PlanBlock]):
         relaxed = False
         s, st, sched = _schedule_times(
-            day_plans, start_date, blocked, True, time_limit, num_search_workers
+            day_plans, start_date, blocked, True, time_limit, num_search_workers, energy_profile=profile
         )
         if not sched and st in (cp_model.INFEASIBLE, cp_model.MODEL_INVALID):
             relaxed = True
             s, st, sched = _schedule_times(
-                day_plans, start_date, blocked, False, time_limit, num_search_workers
+                day_plans, start_date, blocked, False, time_limit, num_search_workers, energy_profile=profile
             )
         return s, st, sched, relaxed
 
@@ -461,12 +502,20 @@ def generate_blocks(
             f"no se pudo ubicar los bloques en 14 días (estado {solver.status_name(status)})"
         )
 
+    peak_stage = max(profile, key=lambda k: profile[k])
     out_blocks = []
+    high_total = 0
+    high_aligned = 0
     for sb in scheduled:
         start = int(solver.value(sb.start))
         end = int(solver.value(sb.end))
         spec = sb.plan.spec
         day = start // 1440
+        stage = _stage_for_minute(start % 1440)
+        if spec.energy == "high" and not _is_dormir(spec) and not _is_comer(spec):
+            high_total += 1
+            if stage == peak_stage or profile.get(stage, 3.0) >= max(profile.values()) - 0.5:
+                high_aligned += 1
         row = {
             "activity_id": spec.id,
             "name": spec.name,
@@ -474,12 +523,12 @@ def generate_blocks(
             "start_min": start,
             "end_min": end,
             "energy": spec.energy,
+            "stage": stage,
         }
         if spec.kind == "flexible_deliverable":
             row["deliverable_week"] = 1 if day < 7 else 2
         out_blocks.append(row)
 
-    # Añadir eventos fijos/urgentes como bloques reales visibles en el calendario y en .ics
     for ev in visible_fixed:
         cur = ev["start_min"]
         end_total = ev["end_min"]
@@ -495,6 +544,7 @@ def generate_blocks(
                         "start_min": int(cur),
                         "end_min": int(day_end),
                         "energy": "fixed",
+                        "stage": _stage_for_minute(cur % 1440),
                     }
                 )
             cur = day_end
@@ -524,10 +574,14 @@ def generate_blocks(
                 }
             )
 
+    alignment_pct = round((high_aligned / high_total) * 100) if high_total > 0 else 100
+
     return {
         "blocks": out_blocks,
         "deliverables": deliverables,
         "energy_relaxed": energy_relaxed,
+        "energy_alignment_pct": alignment_pct,
+        "peak_stage": peak_stage,
         "solver_status": solver.status_name(status),
         "solver": "cpsat",
         "timezone": timezone,

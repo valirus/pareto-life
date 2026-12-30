@@ -3,6 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 
 import { apiRequest, errorMessage } from "../api/client";
 import type { Activity, ParetoOut, ParetoSolution, Sprint } from "../api/types";
+import InfoBubble from "../components/InfoBubble";
 import PlanRadarChart, { type RadarDatum } from "../components/PlanRadarChart";
 
 interface CuratedPlan {
@@ -363,11 +364,12 @@ export default function ParetoScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [selectedKey, setSelectedKey] = useState<string>("balanced");
+  const [solver, setSolver] = useState<"milp" | "cpsat">("milp");
   const [startDate, setStartDate] = useState(todayIso);
   const [creating, setCreating] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
 
-  const load = async () => {
+  const load = async (solverChoice: "milp" | "cpsat" = solver) => {
     setLoading(true);
     setError(null);
     try {
@@ -375,7 +377,7 @@ export default function ParetoScreen() {
         apiRequest<Activity[]>("/api/activities"),
         apiRequest<ParetoOut>("/api/optimize/pareto", {
           method: "POST",
-          body: { solver: "milp" },
+          body: { solver: solverChoice },
         }),
       ]);
       setActivities(acts);
@@ -459,14 +461,34 @@ export default function ParetoScreen() {
             diferenciadas, revisa qué área desarrolla más cada una y genera tu calendario.
           </p>
         </div>
-        <button
-          type="button"
-          className="btn btn--ghost"
-          disabled={loading}
-          onClick={() => void load()}
-        >
-          {loading ? "Calculando…" : "Recalcular"}
-        </button>
+        <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+          <label className="inline-label" style={{ fontSize: "var(--text-xs)" }}>
+            Algoritmo
+            <InfoBubble label="Algoritmo de optimización" text="MILP (programación lineal entera) y CP-SAT (restricciones exactas) reparten tus horas semanales usando tus prioridades (1–5). Luego CP-SAT arma los bloques cruzando tus picos de energía aprendidos."/>
+            <select
+              aria-label="Algoritmo de optimización"
+              value={solver}
+              disabled={loading}
+              onChange={(e) => {
+                const next = e.target.value as "milp" | "cpsat";
+                setSolver(next);
+                void load(next);
+              }}
+              style={{ width: "auto", padding: "6px 10px" }}
+            >
+              <option value="milp">MILP (rápido)</option>
+              <option value="cpsat">CP-SAT (exacto)</option>
+            </select>
+          </label>
+          <button
+            type="button"
+            className="btn btn--ghost"
+            disabled={loading}
+            onClick={() => void load(solver)}
+          >
+            {loading ? "Calculando…" : "Recalcular"}
+          </button>
+        </div>
       </div>
 
       {loading && (

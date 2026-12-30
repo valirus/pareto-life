@@ -8,6 +8,7 @@ from app.models.sprint import Sprint
 from app.optimizer.blocks import BlocksInfeasible, generate_blocks
 from app.optimizer.capacity import Capacity
 from app.optimizer.types import ActivitySpec
+from app.services.habit_service import compute_energy_profile
 
 
 class ChoiceError(ValueError):
@@ -67,6 +68,7 @@ def generate_for_choice(
     capacity = load_user_capacity(db, user_id)
     choice = normalize_choice(specs, capacity, pareto_solution)
     allocations = {int(k): int(v) for k, v in choice["allocations"].items()}
+    energy_prof = compute_energy_profile(db, user_id)
     try:
         result = generate_blocks(
             specs,
@@ -75,10 +77,13 @@ def generate_for_choice(
             start_date,
             timezone=timezone,
             blocked_intervals=blocked_intervals,
+            energy_profile=energy_prof["scores"],
         )
     except BlocksInfeasible as exc:
         raise ChoiceError(exc.message)
     choice["energy_relaxed"] = bool(result["energy_relaxed"])
+    choice["energy_alignment_pct"] = int(result.get("energy_alignment_pct", 100))
+    choice["peak_stage"] = result.get("peak_stage", "morning")
     return choice, result["blocks"], result["deliverables"]
 
 

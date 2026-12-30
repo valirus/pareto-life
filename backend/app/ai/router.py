@@ -66,6 +66,7 @@ def format_user_prompt(
     activities: list[dict[str, Any]],
     sprint_start: date | None = None,
     timezone_name: str = DEFAULT_TZ,
+    habit_context: str = "",
 ) -> str:
     try:
         tz = ZoneInfo(timezone_name)
@@ -103,6 +104,8 @@ def format_user_prompt(
                 energy=a.get("energy", ""),
             )
         )
+    if habit_context:
+        lines.append(habit_context)
     lines.append("MENSAJE DEL USUARIO:")
     lines.append(message)
     return "\n".join(lines)
@@ -113,6 +116,7 @@ def run_chat(
     activities: list[dict[str, Any]],
     sprint_start: date | None = None,
     timezone_name: str = DEFAULT_TZ,
+    habit_context: str = "",
 ) -> tuple[str, ConstraintPatch | None, str]:
     active = resolve_active_provider()
     if active == "offline":
@@ -126,7 +130,7 @@ def run_chat(
 
     provider = build_provider(active)
     system = build_system_prompt()
-    user = format_user_prompt(message, activities, sprint_start, timezone_name=timezone_name)
+    user = format_user_prompt(message, activities, sprint_start, timezone_name=timezone_name, habit_context=habit_context)
     try:
         raw = provider.complete(system, user)
 

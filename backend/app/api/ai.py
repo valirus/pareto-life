@@ -19,6 +19,7 @@ from app.schemas.ai import (
     SimulateIn,
     SimulateOut,
 )
+from app.services.habit_service import format_habit_context
 from app.services.ai_patch_service import (
     DEFAULT_TZ,
     PatchApplyError,
@@ -76,6 +77,7 @@ def chat(
         activities,
         sprint.start_date if sprint is not None else None,
         timezone_name=tz_name,
+        habit_context=format_habit_context(db, user.id),
     )
 
     if patch is not None:

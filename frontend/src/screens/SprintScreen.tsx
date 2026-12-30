@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 
 import { apiDownload, apiRequest, errorMessage } from "../api/client";
+import { slotFromMinuteOfDay } from "../api/habits";
 import type { Deliverable, Sprint, SprintBlock } from "../api/types";
 
 const WEEKDAYS = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
@@ -291,8 +292,31 @@ export default function SprintScreen() {
     return days;
   }, [active]);
 
+  const logSelectedBlock = async (completed: boolean) => {
+    if (!selectedBlock) return;
+    setLoggingBlock(true);
+    setBlockLoggedMsg(null);
+    try {
+      await apiRequest("/api/habits/logs", {
+        method: "POST",
+        body: {
+          slot: slotFromMinuteOfDay(selectedBlock.start_min),
+          energy_level: blockEnergy,
+          focus_level: completed ? blockEnergy : Math.max(1, blockEnergy - 1),
+          completed,
+          activity_id: selectedBlock.activity_id > 0 ? selectedBlock.activity_id : null,
+          activity_name: selectedBlock.name,
+        },
+      });
+      setBlockLoggedMsg("Registrado en tus hábitos.");
+    } finally {
+      setLoggingBlock(false);
+    }
+  };
+
   const selectSprint = (id: number) => {
     setSelectedBlock(null);
+    setBlockLoggedMsg(null);
     setParams({ sprint: String(id) }, { replace: true });
   };
 
@@ -410,13 +434,51 @@ export default function SprintScreen() {
                 {formatMinutes(selectedBlock.start_min)}–{formatMinutes(selectedBlock.end_min)} (
                 {minToHoursStr(selectedBlock.end_min - selectedBlock.start_min)} h)
               </div>
-              <button
-                type="button"
-                className="btn btn--ghost btn--sm"
-                onClick={() => setSelectedBlock(null)}
-              >
-                ×
-              </button>
+              <div className="gcal-detail-actions">
+                {blockLoggedMsg ? (
+                  <span className="badge badge--ok">{blockLoggedMsg}</span>
+                ) : (
+                  <>
+                    <span className="muted" style={{ fontSize: "var(--text-xs)" }}>Energía:</span>
+                    {[1, 2, 3, 4, 5].map((n) => (
+                      <button
+                        key={n}
+                        type="button"
+                        className={`scale-pill scale-pill--sm${blockEnergy === n ? " active" : ""}`}
+                        onClick={() => setBlockEnergy(n)}
+                      >
+                        {n}
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className="btn btn--primary btn--sm"
+                      disabled={loggingBlock}
+                      onClick={() => void logSelectedBlock(true)}
+                    >
+                      Cumplido
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn--ghost btn--sm"
+                      disabled={loggingBlock}
+                      onClick={() => void logSelectedBlock(false)}
+                    >
+                      Me costó
+                    </button>
+                  </>
+                )}
+                <button
+                  type="button"
+                  className="btn btn--ghost btn--sm"
+                  onClick={() => {
+                    setSelectedBlock(null);
+                    setBlockLoggedMsg(null);
+                  }}
+                >
+                  ×
+                </button>
+              </div>
             </div>
           )}
 
@@ -424,7 +486,7 @@ export default function SprintScreen() {
             startDate={active.start_date}
             blocksByDay={blocksByDay}
             dayOffset={weekTab === 0 ? 0 : 7}
-            onSelectBlock={setSelectedBlock}
+            onSelectBlock={(b) => { setSelectedBlock(b); setBlockLoggedMsg(null); }}
           />
 
           {deliverables.length > 0 && (
