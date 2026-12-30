@@ -51,9 +51,9 @@ function usefulCapacity(overhead: Overhead | null): number {
 
 export default function DashboardScreen() {
   const [activities, setActivities] = useState<Activity[]>([]);
-  const [overhead, setOverhead] = useState<Overhead null |>(null);
+  const [overhead, setOverhead] = useState<Overhead | null>(null);
   const [sprints, setSprints] = useState<Sprint[]>([]);
-  const [insights, setInsights] = useState<HabitInsights null |>(null);
+  const [insights, setInsights] = useState<HabitInsights | null>(null);
   const [recentLogs, setRecentLogs] = useState<HabitLog[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
@@ -229,11 +229,11 @@ export default function DashboardScreen() {
         </div>
         <div className="dash-head__actions">
           {activeSprint ? (
-            <Link className="btn btn--primary" to="{`/sprint?sprint=${activeSprint.id}`}">
+            <Link className="btn btn--primary" to={`/sprint?sprint=${activeSprint.id}`}>
               Ver mi calendario
             </Link>
           ) : (
-            <Link to="{activeActivities.length"> 0 ? "/pareto" : "/actividades"} className="btn btn--primary">
+            <Link to={activeActivities.length > 0 ? "/pareto" : "/actividades"} className="btn btn--primary">
               {activeActivities.length > 0 ? "Armar mi semana →" : "Agregar actividades →"}
             </Link>
           )}
@@ -429,7 +429,7 @@ export default function DashboardScreen() {
         <div className="dash-block__head">
           <h2>Tu semana</h2>
           {activeSprint ? (
-            <Link className="link-button" to="{`/sprint?sprint=${activeSprint.id}`}">
+            <Link className="link-button" to={`/sprint?sprint=${activeSprint.id}`}>
               Abrir calendario completo →
             </Link>
           ) : (
@@ -469,7 +469,7 @@ export default function DashboardScreen() {
             <p className="muted">
               Elige un plan según tus prioridades y te armamos la semana en segundos.
             </p>
-            <Link to="{activeActivities.length"> 0 ? "/pareto" : "/actividades"} className="btn btn--primary">
+            <Link to={activeActivities.length > 0 ? "/pareto" : "/actividades"} className="btn btn--primary">
               {activeActivities.length > 0 ? "Elegir plan →" : "Crear actividades →"}
             </Link>
           </div>

@@ -253,6 +253,9 @@ export default function SprintScreen() {
   const [weekTab, setWeekTab] = useState<0 | 1>(0);
   const [exporting, setExporting] = useState(false);
   const [selectedBlock, setSelectedBlock] = useState<SprintBlock | null>(null);
+  const [blockEnergy, setBlockEnergy] = useState(4);
+  const [blockLoggedMsg, setBlockLoggedMsg] = useState<string | null>(null);
+  const [loggingBlock, setLoggingBlock] = useState(false);
 
   const load = useCallback(async () => {
     setLoading(true);

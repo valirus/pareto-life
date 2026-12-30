@@ -7,7 +7,7 @@ interface Props {
 
 export default function InfoBubble({ label, text }: Props) {
   const [open, setOpen] = useState(false);
-  const wrapRef = useRef<HTMLSpanElement null |>(null);
+  const wrapRef = useRef<HTMLSpanElement | null>(null);
   const tipId = useId();
 
   useEffect(() => {

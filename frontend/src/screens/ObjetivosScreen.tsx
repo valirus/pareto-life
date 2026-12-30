@@ -225,7 +225,7 @@ function ActivityRow({
 export default function ObjetivosScreen() {
   const [pillars, setPillars] = useState<Pillar[]>([]);
   const [activities, setActivities] = useState<Activity[]>([]);
-  const [overhead, setOverhead] = useState<Overhead null |>(null);
+  const [overhead, setOverhead] = useState<Overhead | null>(null);
   const [bufferPct, setBufferPct] = useState(10);
   const [fixedHours, setFixedHours] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -446,7 +446,7 @@ export default function ObjetivosScreen() {
           <span className="inline-label">
             <strong>{formatHours(totalTargetMin)}</strong> planeadas de{" "}
             <strong>{formatHours(capacityMin)}</strong> disponibles por semana
-            <InfoBubble ${bufferPct}% (${bufferHoursApprox} 168 Reservamos así de h) h. horario imprevistos label="Tiempo disponible" margen para pausas, queda realista.`} respiro semana text="{`Tu" tiene tu y/>
+            <InfoBubble label="Tiempo disponible" text={`Tu semana tiene 168 h. Reservamos ${bufferPct}% (${bufferHoursApprox} h) de margen para pausas e imprevistos, así tu horario queda realista.`} />
           </span>
           <span className={over ? "simple-meter__alert" : "muted"}>
             {over
@@ -500,7 +500,11 @@ export default function ObjetivosScreen() {
               <span />
             </div>
             {sorted.map((act) => (
-              <ActivityRow activity="{act}" key="{act.id}" onUpdated="{(updated)" pillars="{pillars}">
+              <ActivityRow
+                key={act.id}
+                activity={act}
+                pillars={pillars}
+                onUpdated={(updated) =>
                   setActivities((prev) => prev.map((x) => (x.id === updated.id ? updated : x)))
                 }
                 onDeleted={(id) => setActivities((prev) => prev.filter((x) => x.id !== id))}
