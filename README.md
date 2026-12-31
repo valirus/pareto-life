@@ -16,8 +16,9 @@ Repartir la semana entre estudio, descanso, proyectos y tiempo personal implica 
 
 - **Planes para elegir:** opciones calculadas sobre una frontera de Pareto según tus prioridades.
 - **Calendario de 14 días:** mueve, alarga o quita actividades; lo que choca se desplaza.
+- **Siempre un horario:** si no hay solución exacta, acomoda en los huecos libres y avisa lo que no entró.
 - **Plan B:** reporta un imprevisto y revisa qué se sacrifica.
-- **Asistente:** pide cambios en lenguaje natural y confírmalos antes de aplicarlos.
+- **Asistente:** pide cambios en lenguaje natural, como mover todo el horario, y confírmalos antes de aplicarlos.
 - **Aprendizaje de energía:** registros rápidos que ajustan cuándo conviene cada tarea.
 - **Exportación:** calendario `.ics` para Google Calendar, Outlook o Apple Calendar.
 
@@ -101,7 +102,8 @@ El archivo `render.yaml` define la API (Docker) y el sitio estático. La base de
 
 ## Limitaciones y próximos pasos
 
-- Recuperación de contraseña.
+- Recuperación de contraseña y límite de registros.
+- Recalcular (Plan B o asistente) puede deshacer cambios manuales en bloques sin completar.
 - Aviso de privacidad. Con un proveedor de IA externo, los mensajes del asistente se envían a ese servicio.
 - Pruebas de usabilidad con personas nuevas.
 

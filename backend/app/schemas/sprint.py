@@ -10,7 +10,7 @@ from app.schemas.optimize import DiffRow
 class SprintIn(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    start_date: date
+    start_date: date = Field(ge=date(2020, 1, 1), le=date(2100, 12, 31))
     timezone: str = "America/Lima"
     pareto_solution: dict[str, Any] | None = None
 

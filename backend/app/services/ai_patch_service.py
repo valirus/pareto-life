@@ -731,6 +731,7 @@ def apply_patch(db: Session, user_id: int, patch_id: int, confirm: bool) -> int:
             "energy_relaxed": bool(result["energy_relaxed"]),
             "urgent_events": all_events,
             "trimmed_pct": result["trimmed_pct"],
+            "unplaced_min": result["unplaced_min"],
             "source_patch_id": patch_id,
         }
         new_sprint = Sprint(

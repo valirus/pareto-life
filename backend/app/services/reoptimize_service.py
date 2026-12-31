@@ -230,6 +230,7 @@ def reoptimize_sprint(
         "solver": "milp",
         "feasible": True,
         "energy_relaxed": bool(result["energy_relaxed"]),
+        "unplaced_min": result["unplaced_min"],
         "lost_waking_min": lost_waking,
         "delta_weekly_min": delta_weekly,
         "new_capacity_min": new_u,
